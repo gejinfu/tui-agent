@@ -24,3 +24,19 @@ export const weaponApi = {
   list: (category) => get('/weapons', { category }),
   detail: (name) => get('/weapon', { name }),
 }
+
+// Agent 对话：发送历史消息，返回模型回复和工具调用轨迹
+export const chatApi = {
+  send: (messages) =>
+    fetch('/api/chat', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ messages }),
+    }).then(async (res) => {
+      const json = await res.json()
+      if (!res.ok || json.ok === false) {
+        throw new Error(json.error || `请求失败（${res.status}）`)
+      }
+      return json
+    }),
+}

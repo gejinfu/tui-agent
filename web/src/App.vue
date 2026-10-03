@@ -7,6 +7,9 @@
 
     <el-main class="app-main">
       <el-tabs v-model="activeTab" class="main-tabs">
+        <el-tab-pane label="Agent 对话" name="chat">
+          <ChatView v-if="activeTab === 'chat'" />
+        </el-tab-pane>
         <el-tab-pane label="股票行情" name="stock">
           <StockView v-if="activeTab === 'stock'" />
         </el-tab-pane>
@@ -23,11 +26,12 @@
 
 <script setup>
 import { ref } from 'vue'
+import ChatView from './views/ChatView.vue'
 import StockView from './views/StockView.vue'
 import WeaponView from './views/WeaponView.vue'
 import MusicView from './views/MusicView.vue'
 
-const activeTab = ref('stock')
+const activeTab = ref('chat')
 </script>
 
 <style>
