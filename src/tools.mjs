@@ -147,17 +147,22 @@ export async function queryStockRaw(keywordRaw) {
 
 /**
  * 音乐搜索（结构化结果，供 TUI 和 HTTP API 复用）
- * 返回 { ok: true, total, songs } 或 { ok: false, error }
+ * options.page / options.pageSize 控制分页，默认第 1 页、每页 10 条
+ * 返回 { ok: true, total, page, pageSize, songs } 或 { ok: false, error }
  */
-export async function searchMusicRaw(keywordRaw) {
+export async function searchMusicRaw(keywordRaw, options = {}) {
   const keyword = String(keywordRaw || "").trim();
   if (!keyword) return { ok: false, error: "请提供搜索关键词" };
+
+  const page = Math.max(1, Number(options.page) || 1);
+  const pageSize = Math.min(50, Math.max(1, Number(options.pageSize) || 10));
+  const offset = (page - 1) * pageSize;
 
   try {
     const url =
       "https://music.163.com/api/search/get/web?csrf_token=&s=" +
       encodeURIComponent(keyword) +
-      "&type=1&offset=0&total=true&limit=10";
+      `&type=1&offset=${offset}&total=true&limit=${pageSize}`;
     const res = await fetch(url, {
       headers: { Referer: "https://music.163.com/" },
       signal: AbortSignal.timeout(10000),
@@ -165,7 +170,7 @@ export async function searchMusicRaw(keywordRaw) {
     const json = await res.json();
     const list = json?.result?.songs;
     if (!Array.isArray(list) || list.length === 0) {
-      return { ok: true, total: 0, songs: [] };
+      return { ok: true, total: json?.result?.songCount || 0, page, pageSize, songs: [] };
     }
     const songs = list.map((s) => ({
       id: s.id,
@@ -175,7 +180,13 @@ export async function searchMusicRaw(keywordRaw) {
       duration: s.duration || 0,
       url: `https://music.163.com/song?id=${s.id}`,
     }));
-    return { ok: true, total: json?.result?.songCount || songs.length, songs };
+    return {
+      ok: true,
+      total: json?.result?.songCount || songs.length,
+      page,
+      pageSize,
+      songs,
+    };
   } catch (err) {
     return { ok: false, error: `搜索音乐失败：${err.message}` };
   }

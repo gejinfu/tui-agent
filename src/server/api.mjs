@@ -48,7 +48,10 @@ const server = http.createServer(async (req, res) => {
     }
 
     if (pathname === "/api/music") {
-      const result = await searchMusicRaw(query.keyword);
+      const result = await searchMusicRaw(query.keyword, {
+        page: query.page,
+        pageSize: query.pageSize,
+      });
       return sendJson(res, result.ok ? 200 : 400, result);
     }
 

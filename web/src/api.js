@@ -16,7 +16,8 @@ export const stockApi = {
 }
 
 export const musicApi = {
-  search: (keyword) => get('/music', { keyword }),
+  search: (keyword, page = 1, pageSize = 10) =>
+    get('/music', { keyword, page, pageSize }),
 }
 
 export const weaponApi = {
