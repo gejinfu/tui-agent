@@ -237,6 +237,57 @@ export const tools = [
     },
   },
   {
+    name: "search_music",
+    description:
+      "搜索歌曲信息（歌名、歌手、专辑、在线播放链接）。支持按歌名或歌手名搜索，如：晴天、周杰伦、七里香。",
+    parameters: {
+      type: "object",
+      properties: {
+        keyword: {
+          type: "string",
+          description: "歌名、歌手名或组合关键词",
+        },
+      },
+      required: ["keyword"],
+    },
+    execute: async (args) => {
+      const keyword = String(args.keyword || "").trim();
+      if (!keyword) return "请提供搜索关键词";
+
+      try {
+        const url =
+          "https://music.163.com/api/search/get/web?csrf_token=&s=" +
+          encodeURIComponent(keyword) +
+          "&type=1&offset=0&total=true&limit=5";
+        const res = await fetch(url, {
+          headers: { Referer: "https://music.163.com/" },
+          signal: AbortSignal.timeout(10000),
+        });
+        const json = await res.json();
+        const songs = json?.result?.songs;
+        const total = json?.result?.songCount || 0;
+
+        if (!songs || songs.length === 0) {
+          return `未找到与「${keyword}」相关的歌曲`;
+        }
+
+        const lines = [`找到 ${total} 首相关歌曲（展示前 ${songs.length} 首）：`];
+        songs.forEach((s, i) => {
+          const artists = s.artists?.map((a) => a.name).join("/") || "未知歌手";
+          const album = s.album?.name || "未知专辑";
+          lines.push(
+            `${i + 1}. 《${s.name}》 - ${artists}\n` +
+              `   专辑：${album}\n` +
+              `   播放链接：https://music.163.com/song?id=${s.id}`
+          );
+        });
+        return lines.join("\n\n");
+      } catch (err) {
+        return `搜索音乐失败：${err.message}`;
+      }
+    },
+  },
+  {
     name: "list_pubgm_weapons",
     description:
       "列出武器库中收录的和平精英武器。不传参数时按分类列出全部武器；也可指定分类筛选，分类包括：突击步枪、冲锋枪、狙击枪、精确射手步枪、轻机枪。",
