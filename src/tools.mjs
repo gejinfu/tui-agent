@@ -89,7 +89,18 @@ async function fetchStockQuote(symbol) {
     dataTime,
   };
 }
-
+// 格式化股票行情
+// 输入：股票行情对象
+// 输出：格式化后的字符串
+// 格式：股票名称（股票代码.市场）
+//       最新价：当前价格（涨跌、涨跌幅）
+//       今开：开盘价  最高：最高价  最低：最低价  昨收：昨收价
+//       成交量：成交量（手）  成交额：成交额（万元）
+//       换手率：换手率（%）
+//       市盈率：市盈率（%）
+//       市净率：市净率（%）
+//       总市值：总市值（亿）
+//       数据时间：数据时间（非交易时段为最近收盘价）
 function formatStockQuote(q) {
   const lines = [
     `${q.name}（${q.code}.${q.market}）`,
@@ -105,6 +116,69 @@ function formatStockQuote(q) {
   if (extras.length) lines.push(extras.join("  "));
   if (q.dataTime) lines.push(`数据时间：${q.dataTime}（非交易时段为最近收盘价）`);
   return lines.join("\n");
+}
+// 新增查询日期时间的工具
+// 输入：无
+// 输出：当前时间（中文格式）
+/**
+ * 股票查询（结构化结果，供 TUI 和 HTTP API 复用）
+ * 返回 { ok: true, data: quote } 或 { ok: false, error }
+ */
+export async function queryStockRaw(keywordRaw) {
+  const keyword = String(keywordRaw || "").trim();
+  if (!keyword) return { ok: false, error: "请提供股票代码或名称" };
+
+  let symbol = normalizeStockCode(keyword);
+  // 代码无法直接识别时，按名称搜索
+  if (!symbol) {
+    const found = await searchStockByName(keyword);
+    if (!found) return { ok: false, error: `未找到与「${keyword}」相关的 A 股，请确认代码或名称` };
+    symbol = found.symbol;
+  }
+
+  try {
+    const quote = await fetchStockQuote(symbol);
+    if (!quote) return { ok: false, error: `未找到股票 ${symbol}，请检查代码是否正确` };
+    return { ok: true, data: quote };
+  } catch (err) {
+    return { ok: false, error: `查询股票行情失败：${err.message}` };
+  }
+}
+
+/**
+ * 音乐搜索（结构化结果，供 TUI 和 HTTP API 复用）
+ * 返回 { ok: true, total, songs } 或 { ok: false, error }
+ */
+export async function searchMusicRaw(keywordRaw) {
+  const keyword = String(keywordRaw || "").trim();
+  if (!keyword) return { ok: false, error: "请提供搜索关键词" };
+
+  try {
+    const url =
+      "https://music.163.com/api/search/get/web?csrf_token=&s=" +
+      encodeURIComponent(keyword) +
+      "&type=1&offset=0&total=true&limit=10";
+    const res = await fetch(url, {
+      headers: { Referer: "https://music.163.com/" },
+      signal: AbortSignal.timeout(10000),
+    });
+    const json = await res.json();
+    const list = json?.result?.songs;
+    if (!Array.isArray(list) || list.length === 0) {
+      return { ok: true, total: 0, songs: [] };
+    }
+    const songs = list.map((s) => ({
+      id: s.id,
+      name: s.name,
+      artists: s.artists?.map((a) => a.name).join("/") || "未知歌手",
+      album: s.album?.name || "未知专辑",
+      duration: s.duration || 0,
+      url: `https://music.163.com/song?id=${s.id}`,
+    }));
+    return { ok: true, total: json?.result?.songCount || songs.length, songs };
+  } catch (err) {
+    return { ok: false, error: `搜索音乐失败：${err.message}` };
+  }
 }
 
 export const tools = [
@@ -124,6 +198,9 @@ export const tools = [
       });
     },
   },
+  // 新增查询天气的工具
+  // 输入：city 城市名称
+  // 输出：天气描述（如晴、多云、阴、小雨、雷阵雨）
   {
     name: "get_current_weather",
     description: "查询指定城市的天气。当你需要知道某个城市今天天气如何时使用。",
@@ -145,6 +222,9 @@ export const tools = [
       return `${city}今天${weather}，气温 ${temp}°C`;
     },
   },
+  // 新增数学计算工具
+  // 输入：expression 数学表达式
+  // 输出：计算结果
   {
     name: "calculator",
     description: "执行数学计算。当你需要计算数值、做加减乘除时使用。",
@@ -183,24 +263,9 @@ export const tools = [
       required: ["keyword"],
     },
     execute: async (args) => {
-      const keyword = String(args.keyword || "").trim();
-      if (!keyword) return "请提供股票代码或名称";
-
-      let symbol = normalizeStockCode(keyword);
-      // 代码无法直接识别时，按名称搜索
-      if (!symbol) {
-        const found = await searchStockByName(keyword);
-        if (!found) return `未找到与「${keyword}」相关的 A 股，请确认代码或名称`;
-        symbol = found.symbol;
-      }
-
-      try {
-        const quote = await fetchStockQuote(symbol);
-        if (!quote) return `未找到股票 ${symbol}，请检查代码是否正确`;
-        return formatStockQuote(quote);
-      } catch (err) {
-        return `查询股票行情失败：${err.message}`;
-      }
+      const result = await queryStockRaw(args.keyword);
+      if (!result.ok) return result.error;
+      return formatStockQuote(result.data);
     },
   },
   {
@@ -236,6 +301,11 @@ export const tools = [
       ].join("\n");
     },
   },
+  //新增查询音乐的工具
+  //使用网易云音乐API
+  // 搜索音乐
+  // 输入：search_music 搜索关键词
+  // 输出：搜索结果
   {
     name: "search_music",
     description:
@@ -251,40 +321,21 @@ export const tools = [
       required: ["keyword"],
     },
     execute: async (args) => {
-      const keyword = String(args.keyword || "").trim();
-      if (!keyword) return "请提供搜索关键词";
-
-      try {
-        const url =
-          "https://music.163.com/api/search/get/web?csrf_token=&s=" +
-          encodeURIComponent(keyword) +
-          "&type=1&offset=0&total=true&limit=5";
-        const res = await fetch(url, {
-          headers: { Referer: "https://music.163.com/" },
-          signal: AbortSignal.timeout(10000),
-        });
-        const json = await res.json();
-        const songs = json?.result?.songs;
-        const total = json?.result?.songCount || 0;
-
-        if (!songs || songs.length === 0) {
-          return `未找到与「${keyword}」相关的歌曲`;
-        }
-
-        const lines = [`找到 ${total} 首相关歌曲（展示前 ${songs.length} 首）：`];
-        songs.forEach((s, i) => {
-          const artists = s.artists?.map((a) => a.name).join("/") || "未知歌手";
-          const album = s.album?.name || "未知专辑";
-          lines.push(
-            `${i + 1}. 《${s.name}》 - ${artists}\n` +
-              `   专辑：${album}\n` +
-              `   播放链接：https://music.163.com/song?id=${s.id}`
-          );
-        });
-        return lines.join("\n\n");
-      } catch (err) {
-        return `搜索音乐失败：${err.message}`;
+      const result = await searchMusicRaw(args.keyword);
+      if (!result.ok) return result.error;
+      if (result.songs.length === 0) {
+        return `未找到与「${String(args.keyword || "").trim()}」相关的歌曲`;
       }
+
+      const lines = [`找到 ${result.total} 首相关歌曲（展示前 ${result.songs.length} 首）：`];
+      result.songs.forEach((s, i) => {
+        lines.push(
+          `${i + 1}. 《${s.name}》 - ${s.artists}\n` +
+            `   专辑：${s.album}\n` +
+            `   播放链接：${s.url}`
+        );
+      });
+      return lines.join("\n\n");
     },
   },
   {

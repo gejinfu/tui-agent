@@ -1,7 +1,7 @@
-import * as dotenv from "dotenv";
-dotenv.config();
+import * as dotenv from "dotenv";// 引入环境变量配置模块
+dotenv.config();//
 
-import * as readline from "readline";
+import * as readline from "readline";// 引入读取模块
 import OpenAI from "openai";
 import { toOpenAITools, executeTool } from "./tools.mjs";
 
