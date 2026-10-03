@@ -1,0 +1,13 @@
+{
+  "name": "tui-agent",
+  "version": "0.1.0",
+  "private": true,
+  "description": "基于 OpenAI SDK + 百炼的简易 TUI Agent",
+  "scripts": {
+    "start": "node src/index.mjs"
+  },
+  "dependencies": {
+    "dotenv": "^16.4.5",
+    "openai": "^4.47.1"
+  }
+}
