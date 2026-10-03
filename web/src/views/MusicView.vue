@@ -60,23 +60,9 @@
     </el-table>
 
     <div v-if="total > 0" class="pagination-wrap">
-      <el-button
-        size="small"
-        :disabled="loading || currentPage === 1"
-        @click="goFirst"
-      >
-        首页
-      </el-button>
-      <el-button
-        size="small"
-        :disabled="loading || currentPage >= totalPages"
-        @click="goLast"
-      >
-        末页
-      </el-button>
       <el-pagination
         v-model:current-page="currentPage"
-        v-model:page-size="pageSize"
+        :page-size="pageSize"
         :total="total"
         :page-sizes="[10, 20, 50]"
         layout="total, sizes, prev, pager, next, jumper"
@@ -156,15 +142,6 @@ function handleSizeChange(size) {
   pageSize.value = size
   currentPage.value = 1
   fetchSongs()
-}
-
-function goFirst() {
-  if (currentPage.value !== 1) handlePageChange(1)
-}
-
-function goLast() {
-  const last = totalPages.value
-  if (currentPage.value !== last) handlePageChange(last)
 }
 
 function searchTag(tag) {
