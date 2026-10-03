@@ -61,7 +61,7 @@
 
     <div v-if="total > 0" class="pagination-wrap">
       <el-pagination
-        v-model:current-page="currentPage"
+        :current-page="currentPage"
         :page-size="pageSize"
         :total="total"
         :page-sizes="[10, 20, 50]"
