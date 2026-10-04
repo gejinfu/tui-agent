@@ -182,7 +182,7 @@ function clearChat() {
 .chat-view {
   display: flex;
   flex-direction: column;
-  height: calc(100vh - 170px);
+  height: calc(100vh - 202px);
   min-height: 420px;
 }
 
