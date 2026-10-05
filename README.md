@@ -6,7 +6,7 @@
 
 - **ReAct Agent 循环**：模型推理 → 调用工具 → 结果回填 → 再推理，支持多轮连续工具调用
 - **多轮对话上下文**：TUI 和 Web 均保留完整对话历史
-- **7 个内置工具**：
+- **8 个内置工具**：
 
   | 工具 | 能力 | 数据来源 |
   | --- | --- | --- |
@@ -17,10 +17,11 @@
   | `search_music` | 歌曲搜索（服务端分页） | 网易云音乐 |
   | `get_pubgm_weapon` | 和平精英武器详情（含别名/模糊匹配） | 本地资料库（18 把） |
   | `list_pubgm_weapons` | 按分类列出武器 | 本地资料库 |
+  | `generate_image` | AI 生图（通义万相） | 阿里云百炼 |
 
 - **两种使用形态，共用同一套 Agent 核心**：
   - TUI：终端交互式问答
-  - Web：Agent 对话页（聊天气泡 + 工具调用轨迹展示）、股票行情、武器图鉴、音乐搜索四个页面
+  - Web：后台管理布局（侧边导航 + 顶部 Header），包含 AI 智能客服、AI 生图、股票行情、武器图鉴、音乐搜索五个页面
 - 后端零 Web 框架，仅用 Node.js 内置模块实现 HTTP API
 
 ## 技术栈
@@ -28,8 +29,9 @@
 | 层 | 技术 |
 | --- | --- |
 | 大模型 | 阿里云百炼兼容模式（qwen-plus，OpenAI 协议接入） |
+| AI 生图 | 通义万相 wanx2.1-t2i-turbo（DashScope 原生异步 API） |
 | 后端 | Node.js（ESM）、openai、dotenv，原生 http |
-| 前端 | Vue 3（`<script setup>`）、Vite 5、Element Plus |
+| 前端 | Vue 3（`<script setup>`）、Vite 5、Element Plus、Vue Router 4 |
 
 ## 项目结构
 
@@ -37,21 +39,36 @@
 tui-agent/
 ├── .env.example            # 环境变量模板
 ├── package.json
+├── downloads/              # AI 生图本地保存目录（.gitignore 忽略）
 └── src/
     ├── agent.mjs           # Agent 核心：ReAct 循环（TUI/Web 共用）
     ├── index.mjs           # TUI 入口（readline 交互）
-    ├── tools.mjs           # 工具注册表 + 结构化查询函数
     ├── weapons-data.mjs    # 和平精英武器资料库
+    ├── tools/              # 工具模块（按工具拆分）
+    │   ├── index.mjs       # 工具注册表 + toOpenAITools/executeTool
+    │   ├── time.mjs        # get_current_time
+    │   ├── weather.mjs     # get_current_weather
+    │   ├── calculator.mjs  # calculator
+    │   ├── stock.mjs       # get_stock_quote + queryStockRaw
+    │   ├── music.mjs       # search_music + searchMusicRaw
+    │   ├── pubgm.mjs       # get_pubgm_weapon / list_pubgm_weapons
+    │   └── image.mjs       # generate_image + saveImageRaw（AI 生图）
     └── server/
         └── api.mjs         # HTTP API 服务（端口 3001）
 
 web/                        # Vue 3 前端（独立 package）
 ├── vite.config.js          # /api 代理到 3001
 └── src/
-    ├── App.vue
-    ├── api.js
+    ├── main.js             # 入口（注册 Element Plus + Vue Router）
+    ├── App.vue             # 根组件（router-view + 全局样式）
+    ├── api.js              # 接口封装
+    ├── router/             # 路由配置
+    │   └── index.js
+    ├── layout/
+    │   └── Layout.vue      # 后台管理布局（侧边导航 + Header）
     └── views/
-        ├── ChatView.vue    # Agent 对话页
+        ├── ChatView.vue    # AI 智能客服（多会话 + 工具轨迹 + 图片展示）
+        ├── ImageView.vue   # AI 生图（提示词 + 尺寸 + 历史记录 + 手动保存）
         ├── StockView.vue   # 股票行情
         ├── WeaponView.vue  # 武器图鉴
         └── MusicView.vue   # 音乐搜索（分页）
@@ -105,7 +122,11 @@ npm install
 npm run dev
 ```
 
-打开 http://localhost:5173 ，默认进入「Agent 对话」页，也可切换到股票、武器、音乐三个独立查询页。
+打开 http://localhost:5173 ，默认进入「AI 智能客服」页。左侧导航可切换：
+
+- **AI 智能客服**（`/chat`）：多会话管理（localStorage 持久化）、能力卡片快捷提问、工具调用轨迹折叠展示、生图结果直接渲染
+- **AI 生图**（`/image`）：提示词 + 尺寸（1:1 / 16:9 / 9:16）+ 灵感参考，生成后可选「保存到本地」（存入 `downloads/`）或直接「下载」
+- **数据查询**：股票行情（`/stock`）、武器图鉴（`/weapon`）、音乐搜索（`/music`）
 
 ## HTTP API
 
@@ -118,6 +139,11 @@ npm run dev
 | `GET` | `/api/music?keyword=晴天&page=1&pageSize=10` | 音乐搜索（分页） |
 | `GET` | `/api/weapons?category=突击步枪` | 武器列表（category 可省略） |
 | `GET` | `/api/weapon?name=98k` | 单把武器详情 |
+| `POST` | `/api/image` | AI 生图，body：`{ "prompt": "...", "size": "1024*1024" }`（size 可选 `1024*1024` / `1280*720` / `720*1280`），返回 `{ ok, url, prompt, size }` |
+| `POST` | `/api/image/save` | 保存图片到本地 `downloads/`，body：`{ "url": "...", "prompt": "..." }`，返回 `{ ok, localUrl, localPath }` |
+| `GET` | `/api/image/view?url=...` | 图片展示代理（绕过浏览器跨域，内联输出） |
+| `GET` | `/api/image/file?name=xx.png` | 读取本地 `downloads/` 中的图片 |
+| `GET` | `/api/image/download?url=...&name=...` | 图片下载代理（附加 Content-Disposition: attachment） |
 
 `POST /api/chat` 响应示例：
 
@@ -137,25 +163,39 @@ npm run dev
 
 ## 扩展工具
 
-在 [src/tools.mjs](src/tools.mjs) 中按现有格式新增一个工具对象即可，Agent 会根据 `name` 和 `description` 自动识别并在合适的时机调用：
+在 `src/tools/` 下新建一个工具文件（如 `mytool.mjs`），导出一个工具对象，并在 [src/tools/index.mjs](src/tools/index.mjs) 中 import 并加入 `tools` 数组即可，Agent 会根据 `name` 和 `description` 自动识别并在合适的时机调用：
 
 ```js
-{
-  type: "function",
-  function: {
-    name: "my_tool",
-    description: "告诉模型这个工具什么时候该用",
-    parameters: { /* JSON Schema 描述入参 */ },
-  },
-  async run(args) {
+// src/tools/mytool.mjs
+const myTool = {
+  name: "my_tool",
+  description: "告诉模型这个工具什么时候该用",
+  parameters: { /* JSON Schema 描述入参 */ },
+  async execute(args) {
     // 执行逻辑，返回字符串结果
     return "结果";
   },
-}
+};
+
+export default myTool;
 ```
+
+然后在 `src/tools/index.mjs` 中：
+
+```js
+import myTool from "./mytool.mjs";
+export const tools = [/* ...其它工具 */, myTool];
+```
+
+参考 `image.mjs` 的实现，复杂工具可拆分为「原始能力」+「工具对象」两部分：
+- `generateImageRaw(prompt, options)` 返回 `{ ok, url }` —— 供接口调用
+- `saveImageRaw(url, prompt)` 返回 `{ ok, localUrl, localPath }` —— 手动保存
+- 工具对象的 `execute` 中包装提示信息并返回代理展示地址 —— 供 Agent 对话渲染
 
 ## 说明
 
 - 股票行情来自腾讯/东方财富公开接口，盘中为实时价，非交易时段为最近收盘价；音乐数据来自网易云公开搜索接口，深页排序可能存在波动
 - 武器伤害等数值为社区通用参考值，游戏版本更新可能调整，以游戏内为准
+- AI 生图使用通义万相 `wanx2.1-t2i-turbo` 模型，生成耗时约 10-20 秒；生成的图片默认经后端代理展示，点击「保存到本地」会写入 `downloads/` 目录
+- AI 智能客服的对话历史保存在浏览器 `localStorage`（key: `tui_agent_chat_sessions_v1`），不上传服务器
 - `.env` 含 API Key，已在 `.gitignore` 中忽略，请勿提交

@@ -12,6 +12,9 @@ _out.txt
 _err.txt
 *.tmp
 
+# AI 生图本地下载目录
+downloads/
+
 # 系统文件
 .DS_Store
 Thumbs.db

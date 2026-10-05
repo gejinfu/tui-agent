@@ -9,12 +9,21 @@
  *   GET  /api/weapons?category=突击步枪  武器列表（category 可选）
  *   GET  /api/weapon?name=98k           单把武器详情
  *   POST /api/chat                      Agent 对话（body: { messages: [...] }）
+ *   POST /api/image                     AI 生图（body: { prompt, size? }）
+ *   GET  /api/image/file?name=xx.png    本地图片服务
+ *   GET  /api/image/download?url=xx     图片下载代理
  */
 import http from "node:http";
 import { URL } from "node:url";
-import { queryStockRaw, searchMusicRaw } from "../tools.mjs";
+import fs from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { queryStockRaw, searchMusicRaw, generateImageRaw, saveImageRaw } from "../tools/index.mjs";
 import { WEAPONS, findWeapon } from "../weapons-data.mjs";
 import { runAgent } from "../agent.mjs";
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const DOWNLOAD_DIR = path.resolve(__dirname, "../../downloads");
 
 const PORT = process.env.API_PORT || 3001;
 // 对话请求体上限（1MB，足够承载多轮文本历史）
@@ -107,6 +116,79 @@ const server = http.createServer(async (req, res) => {
       const history = Array.isArray(body.messages) ? body.messages : [];
       const { reply, steps } = await runAgent({ history });
       return sendJson(res, 200, { ok: true, reply, steps });
+    }
+
+    if (pathname === "/api/image" && req.method === "POST") {
+      const body = await readJsonBody(req);
+      const result = await generateImageRaw(body.prompt, { size: body.size });
+      return sendJson(res, result.ok ? 200 : 400, result);
+    }
+
+    // 图片展示代理：未保存到本地的图片，经后端转发给浏览器（绕过跨域）
+    if (pathname === "/api/image/view") {
+      const imageUrl = String(query.url || "");
+      if (!/^https?:\/\//.test(imageUrl)) {
+        return sendJson(res, 400, { ok: false, error: "无效的图片地址" });
+      }
+      const imgRes = await fetch(imageUrl);
+      if (!imgRes.ok) {
+        return sendJson(res, 502, { ok: false, error: `图片拉取失败（${imgRes.status}）` });
+      }
+      const buffer = Buffer.from(await imgRes.arrayBuffer());
+      res.writeHead(200, {
+        "Content-Type": imgRes.headers.get("content-type") || "image/png",
+        "Access-Control-Allow-Origin": "*",
+      });
+      res.end(buffer);
+      return;
+    }
+
+    // 手动保存到本地
+    if (pathname === "/api/image/save" && req.method === "POST") {
+      const body = await readJsonBody(req);
+      const result = await saveImageRaw(body.url, body.prompt);
+      return sendJson(res, result.ok ? 200 : 500, result);
+    }
+
+    // 本地图片服务：返回 downloads/ 目录下的文件
+    if (pathname === "/api/image/file") {
+      const name = String(query.name || "");
+      if (!name || name.includes("..")) {
+        return sendJson(res, 400, { ok: false, error: "无效的文件名" });
+      }
+      const filePath = path.join(DOWNLOAD_DIR, name);
+      if (!fs.existsSync(filePath)) {
+        return sendJson(res, 404, { ok: false, error: "文件不存在" });
+      }
+      const ext = path.extname(name).slice(1).toLowerCase();
+      const mime = { png: "image/png", jpg: "image/jpeg", jpeg: "image/jpeg", webp: "image/webp", gif: "image/gif" }[ext] || "application/octet-stream";
+      res.writeHead(200, {
+        "Content-Type": mime,
+        "Access-Control-Allow-Origin": "*",
+      });
+      fs.createReadStream(filePath).pipe(res);
+      return;
+    }
+
+    // 图片下载代理：跨域 OSS 链接无法直接 download，经后端转发并附加下载头
+    if (pathname === "/api/image/download") {
+      const imageUrl = String(query.url || "");
+      if (!/^https?:\/\//.test(imageUrl)) {
+        return sendJson(res, 400, { ok: false, error: "无效的图片地址" });
+      }
+      const imgRes = await fetch(imageUrl);
+      if (!imgRes.ok) {
+        return sendJson(res, 502, { ok: false, error: `图片拉取失败（${imgRes.status}）` });
+      }
+      const buffer = Buffer.from(await imgRes.arrayBuffer());
+      const name = String(query.name || "image").replace(/[\\/:*?"<>|\s]/g, "_").slice(0, 50);
+      res.writeHead(200, {
+        "Content-Type": imgRes.headers.get("content-type") || "image/png",
+        "Content-Disposition": `attachment; filename="${encodeURIComponent(name)}.png"`,
+        "Access-Control-Allow-Origin": "*",
+      });
+      res.end(buffer);
+      return;
     }
 
     sendJson(res, 404, { ok: false, error: "接口不存在" });
