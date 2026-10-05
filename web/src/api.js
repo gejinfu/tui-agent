@@ -40,3 +40,32 @@ export const chatApi = {
       return json
     }),
 }
+
+// AI 生图：提交画面描述，返回图片地址
+export const imageApi = {
+  generate: (prompt, size = '1024*1024') =>
+    fetch('/api/image', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ prompt, size }),
+    }).then(async (res) => {
+      const json = await res.json()
+      if (!res.ok || json.ok === false) {
+        throw new Error(json.error || `请求失败（${res.status}）`)
+      }
+      return json
+    }),
+  // 手动保存到本地 downloads/
+  save: (url, prompt) =>
+    fetch('/api/image/save', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ url, prompt }),
+    }).then(async (res) => {
+      const json = await res.json()
+      if (!res.ok || json.ok === false) {
+        throw new Error(json.error || `请求失败（${res.status}）`)
+      }
+      return json
+    }),
+}
