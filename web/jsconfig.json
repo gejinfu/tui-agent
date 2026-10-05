@@ -13,7 +13,8 @@
     "esModuleInterop": true,
     "resolveJsonModule": true,
     "baseUrl": ".",
-    "types": ["element-plus/global"]
+    "types": ["element-plus/global"],
+    "ignoreDeprecations": "5.0"
   },
   "include": ["src/**/*.js", "src/**/*.vue", "src/**/*.d.ts"],
   "exclude": ["node_modules", "dist"]
