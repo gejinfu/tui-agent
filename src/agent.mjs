@@ -2,23 +2,24 @@
  * Agent 核心：ReAct（推理 → 工具调用 → 再推理）循环
  * TUI（index.mjs）和 Web API（server/api.mjs）共用本模块
  */
-import * as dotenv from "dotenv";
-dotenv.config();
+import * as dotenv from "dotenv";// 引入环境变量模块
+dotenv.config();// 加载环境变量
 
-import OpenAI from "openai";
-import { toOpenAITools, executeTool } from "./tools.mjs";
+import OpenAI from "openai";// 引入 OpenAI 模块
+import { toOpenAITools, executeTool } from "./tools/index.mjs";// 引入工具模块
 
 const openai = new OpenAI({
-  apiKey: process.env.DASHSCOPE_API_KEY,
-  baseURL: process.env.BASE_URL,
+  apiKey: process.env.DASHSCOPE_API_KEY,// 从环境变量获取 DashScope API 密钥
+  baseURL: process.env.BASE_URL,// 从环境变量获取 DashScope API 基础 URL
 });
 
-const MODEL = process.env.MODEL || "qwen-plus";
+const MODEL = process.env.MODEL || "qwen-plus";// 从环境变量获取模型名称，默认 qwen-plus
 
 export const SYSTEM_PROMPT = `你是一个有用的助手，可以调用工具来回答问题。
-当你需要查询时间、天气、股票行情、和平精英武器资料、音乐歌曲或做数学计算时，请调用相应的工具。
+当你需要查询时间、天气、股票行情、和平精英武器资料、音乐歌曲、做数学计算或生成图片时，请调用相应的工具。
 查询股票、武器或音乐时，把用户给的名称/代码原样传给工具即可，不要自行编造数据。
-用中文回答，保持简洁友好。`;
+用户想要图片时，调用 generate_image 工具生成，回复中保留图片地址原文。
+用中文回答，保持简洁友好。`;// 系统提示，引导模型调用工具回答问题
 
 // 防止模型陷入无限工具调用
 const MAX_ROUNDS = 5;
@@ -32,11 +33,12 @@ const MAX_TOOL_RESULT = 1500;
  *        历史对话（仅 user/assistant 文本消息，工具消息由本函数内部管理）
  * @param {(step:{name:string,args:Object,result:string})=>void} [options.onStep]
  *        每调用一次工具的回调（TUI 用来打印日志）
- * @returns {Promise<{reply:string, steps:Array}>}
+ * @returns {Promise<{reply:string, steps:Array}>} 回复文本 + 调用工具的步骤
+ * @throws {Error} 如果 API 调用失败
  */
 export async function runAgent({ history = [], onStep } = {}) {
   // 组装上下文：系统提示 + 经过清洗的历史对话
-  const convo = [{ role: "system", content: SYSTEM_PROMPT }];
+  const convo = [{ role: "system", content: SYSTEM_PROMPT }];// 系统提示，引导模型调用工具回答问题
   for (const m of history) {
     if (
       (m.role === "user" || m.role === "assistant") &&
@@ -51,19 +53,20 @@ export async function runAgent({ history = [], onStep } = {}) {
 
   for (let round = 0; round < MAX_ROUNDS; round++) {
     const completion = await openai.chat.completions.create({
-      model: MODEL,
-      messages: convo,
-      tools: toOpenAITools(),
+      model: MODEL,// 模型名称
+      messages: convo,// 上下文消息
+      tools: toOpenAITools(),// 转换为 OpenAI 格式的工具列表
     });
 
-    const message = completion.choices?.[0]?.message;
-    if (!message) break;
-    convo.push(message);
+    const message = completion.choices?.[0]?.message;// 模型回复消息
+    if (!message) break;// 模型未返回消息，跳出循环
+    convo.push(message);// 模型回复消息加入上下文
 
     // 模型要求调用工具 → 执行后把结果回填，进入下一轮推理
     if (message.tool_calls?.length) {
       for (const toolCall of message.tool_calls) {
-        const name = toolCall.function?.name;
+        const name = toolCall.function?.name;// 工具名称
+        if (!name) continue;// 工具名称为空，跳过
         let args = {};
         try {
           args = JSON.parse(toolCall.function?.arguments || "{}");
