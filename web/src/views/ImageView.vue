@@ -169,6 +169,8 @@ function saveHistory() {
   localStorage.setItem(HISTORY_KEY, JSON.stringify(history.value.slice(0, 30)))
 }
 
+const API_BASE = import.meta.env.VITE_API_BASE_URL || ''
+
 async function generate() {
   const text = prompt.value.trim()
   if (!text || generating.value) return
@@ -178,7 +180,7 @@ async function generate() {
     const res = await imageApi.generate(text, size.value)
     const item = {
       // 展示走后端代理（远程 OSS 链接浏览器无法直连）
-      url: `/api/image/view?url=${encodeURIComponent(res.url)}`,
+      url: `${API_BASE}/api/image/view?url=${encodeURIComponent(res.url)}`,
       originUrl: res.url,
       localPath: '',
       prompt: res.prompt,
@@ -199,7 +201,7 @@ async function generate() {
 // 下载走后端代理，跨域 OSS 链接直接 download 无效
 function downloadUrl(item) {
   const target = item.originUrl || item.url
-  return `/api/image/download?url=${encodeURIComponent(target)}&name=${encodeURIComponent(item.prompt || 'image')}`
+  return `${API_BASE}/api/image/download?url=${encodeURIComponent(target)}&name=${encodeURIComponent(item.prompt || 'image')}`
 }
 
 // 手动保存到本地 downloads/

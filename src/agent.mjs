@@ -7,6 +7,7 @@ dotenv.config();// 加载环境变量
 
 import OpenAI from "openai";// 引入 OpenAI 模块
 import { toOpenAITools, executeTool } from "./tools/index.mjs";// 引入工具模块
+import { getSkillPrompts } from "./skills/takeaway.mjs";// 引入 Skill 提示词
 
 const openai = new OpenAI({
   apiKey: process.env.DASHSCOPE_API_KEY,// 从环境变量获取 DashScope API 密钥
@@ -15,11 +16,16 @@ const openai = new OpenAI({
 
 const MODEL = process.env.MODEL || "qwen-plus";// 从环境变量获取模型名称，默认 qwen-plus
 
+const skillPrompts = getSkillPrompts();
+const skillSection = skillPrompts.length > 0
+  ? "\n\n## 附加能力\n" + skillPrompts.map((p, i) => `${i + 1}. ${p}`).join("\n")
+  : "";
+
 export const SYSTEM_PROMPT = `你是一个有用的助手，可以调用工具来回答问题。
 当你需要查询时间、天气、股票行情、和平精英武器资料、音乐歌曲、做数学计算或生成图片时，请调用相应的工具。
 查询股票、武器或音乐时，把用户给的名称/代码原样传给工具即可，不要自行编造数据。
 用户想要图片时，调用 generate_image 工具生成，回复中保留图片地址原文。
-用中文回答，保持简洁友好。`;// 系统提示，引导模型调用工具回答问题
+用中文回答，保持简洁友好。${skillSection}`;// 系统提示，引导模型调用工具回答问题
 
 // 防止模型陷入无限工具调用
 const MAX_ROUNDS = 5;

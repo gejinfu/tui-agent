@@ -9,10 +9,13 @@ import stockTool, { queryStockRaw } from "./stock.mjs";
 import musicTool, { searchMusicRaw } from "./music.mjs";
 import { getPubgmWeaponTool, listPubgmWeaponsTool } from "./pubgm.mjs";
 import imageTool, { generateImageRaw, saveImageRaw } from "./image.mjs";
+import githubTool from "./github.mjs";
+import { loadMCPTools, closeAllMCP } from "./mcp/index.mjs";
 
-export { queryStockRaw, searchMusicRaw, generateImageRaw, saveImageRaw };
+export { queryStockRaw, searchMusicRaw, generateImageRaw, saveImageRaw, closeAllMCP };
 
-export const tools = [
+/** 本地静态工具 */
+const localTools = [
   timeTool,
   weatherTool,
   calculatorTool,
@@ -21,13 +24,34 @@ export const tools = [
   listPubgmWeaponsTool,
   musicTool,
   imageTool,
+  githubTool,
 ];
+
+/** MCP 动态工具 */
+let mcpTools = [];
+let mcpLoaded = false;
+
+/**
+ * 加载 MCP 工具（只需调用一次）
+ */
+export async function initMCPTools() {
+  if (mcpLoaded) return;
+  mcpTools = await loadMCPTools();
+  mcpLoaded = true;
+}
+
+/**
+ * 获取完整工具列表（本地 + MCP）
+ */
+export function getAllTools() {
+  return [...localTools, ...mcpTools];
+}
 
 /**
  * 将工具转换为 OpenAI function 格式
  */
 export function toOpenAITools() {
-  return tools.map((t) => ({
+  return getAllTools().map((t) => ({
     type: "function",
     function: {
       name: t.name,
@@ -41,7 +65,11 @@ export function toOpenAITools() {
  * 根据名称查找并执行工具
  */
 export async function executeTool(name, args) {
-  const tool = tools.find((t) => t.name === name);
+  const tool = getAllTools().find((t) => t.name === name);
   if (!tool) return `未找到工具: ${name}`;
+  // MCP 工具：委托给对应的 MCPClient
+  if (tool._mcpClient && tool._mcpToolName) {
+    return String(await tool._mcpClient.callTool(tool._mcpToolName, args));
+  }
   return String(await tool.execute(args));
 }

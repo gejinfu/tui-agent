@@ -711,16 +711,6 @@ watch(activeId, () => {
   border-top: 1px solid #f0f2f5;
 }
 
-.input-bar :deep(.el-textarea__inner) {
-  /* padding: 6px 14px !important;
-  font-size: 14px;
-  line-height: 1.6;
-  background: #f7f8fa;
-  border: 1px solid #eef0f3;
-  border-radius: 12px;
-  transition: all 0.2s; */
-}
-
 /* Element Plus 用 .focus class 而非 :focus 伪类标识聚焦态 */
 .input-bar :deep(.el-textarea__inner.focus) {
   background: #fff !important;
