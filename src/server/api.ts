@@ -18,18 +18,24 @@ import { URL } from "node:url";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { queryStockRaw, searchMusicRaw, generateImageRaw, saveImageRaw } from "../tools/index.mjs";
-import { WEAPONS, findWeapon } from "../weapons-data.mjs";
-import { runAgent } from "../agent.mjs";
+import {
+  queryStockRaw,
+  searchMusicRaw,
+  generateImageRaw,
+  saveImageRaw,
+} from "../tools/index";
+import { WEAPONS, findWeapon } from "../weapons-data";
+import { runAgent, optimizeImagePrompt } from "../agent";
+import type { ChatMessage } from "../types";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const DOWNLOAD_DIR = path.resolve(__dirname, "../../downloads");
 
-const PORT = process.env.API_PORT || 3001;
+const PORT = Number(process.env.API_PORT) || 3001;
 // 对话请求体上限（1MB，足够承载多轮文本历史）
 const MAX_BODY_SIZE = 1024 * 1024;
 
-function sendJson(res, statusCode, body) {
+function sendJson(res: http.ServerResponse, statusCode: number, body: unknown): void {
   const json = JSON.stringify(body);
   res.writeHead(statusCode, {
     "Content-Type": "application/json; charset=utf-8",
@@ -44,11 +50,11 @@ function sendJson(res, statusCode, body) {
 /**
  * 读取并解析 JSON 请求体
  */
-function readJsonBody(req) {
+function readJsonBody(req: http.IncomingMessage): Promise<Record<string, unknown>> {
   return new Promise((resolve, reject) => {
     let size = 0;
-    const chunks = [];
-    req.on("data", (chunk) => {
+    const chunks: Buffer[] = [];
+    req.on("data", (chunk: Buffer) => {
       size += chunk.length;
       if (size > MAX_BODY_SIZE) {
         reject(new Error("请求体过大"));
@@ -59,7 +65,11 @@ function readJsonBody(req) {
     });
     req.on("end", () => {
       try {
-        resolve(chunks.length ? JSON.parse(Buffer.concat(chunks).toString("utf-8")) : {});
+        resolve(
+          chunks.length
+            ? JSON.parse(Buffer.concat(chunks).toString("utf-8"))
+            : {}
+        );
       } catch {
         reject(new Error("请求体不是合法的 JSON"));
       }
@@ -79,7 +89,7 @@ const server = http.createServer(async (req, res) => {
     return;
   }
 
-  const url = new URL(req.url, `http://${req.headers.host}`);
+  const url = new URL(req.url || "/", `http://${req.headers.host}`);
   const { pathname } = url;
   const query = Object.fromEntries(url.searchParams);
 
@@ -99,29 +109,84 @@ const server = http.createServer(async (req, res) => {
 
     if (pathname === "/api/weapons") {
       const category = String(query.category || "").trim();
-      const list = category ? WEAPONS.filter((w) => w.category.includes(category)) : WEAPONS;
+      const list = category
+        ? WEAPONS.filter((w) => w.category.includes(category))
+        : WEAPONS;
       return sendJson(res, 200, { ok: true, total: list.length, data: list });
     }
 
     if (pathname === "/api/weapon") {
       const weapon = findWeapon(query.name);
       if (!weapon) {
-        return sendJson(res, 404, { ok: false, error: `未找到武器「${query.name || ""}」` });
+        return sendJson(res, 404, {
+          ok: false,
+          error: `未找到武器「${query.name || ""}」`,
+        });
       }
       return sendJson(res, 200, { ok: true, data: weapon });
     }
 
     if (pathname === "/api/chat" && req.method === "POST") {
       const body = await readJsonBody(req);
-      const history = Array.isArray(body.messages) ? body.messages : [];
+      const history: ChatMessage[] = Array.isArray(body.messages)
+        ? (body.messages as ChatMessage[])
+        : [];
       const { reply, steps } = await runAgent({ history });
       return sendJson(res, 200, { ok: true, reply, steps });
     }
 
+    // SSE 流式对话：token 增量实时推送，工具调用完成后推送 step
+    if (pathname === "/api/chat/stream" && req.method === "POST") {
+      const body = await readJsonBody(req);
+      const history: ChatMessage[] = Array.isArray(body.messages)
+        ? (body.messages as ChatMessage[])
+        : [];
+
+      res.writeHead(200, {
+        "Content-Type": "text/event-stream; charset=utf-8",
+        "Cache-Control": "no-cache",
+        Connection: "keep-alive",
+        "Access-Control-Allow-Origin": "*",
+      });
+
+      const sendEvent = (data: unknown) => {
+        res.write(`data: ${JSON.stringify(data)}\n\n`);
+      };
+
+      try {
+        const { reply, steps } = await runAgent({
+          history,
+          onToken: (token) => sendEvent({ type: "token", content: token }),
+          onStep: (step) => sendEvent({ type: "step", step }),
+        });
+        sendEvent({ type: "done", reply, steps });
+      } catch (err) {
+        sendEvent({
+          type: "error",
+          error: err instanceof Error ? err.message : String(err),
+        });
+      }
+      res.end();
+      return;
+    }
+
     if (pathname === "/api/image" && req.method === "POST") {
       const body = await readJsonBody(req);
-      const result = await generateImageRaw(body.prompt, { size: body.size });
+      const result = await generateImageRaw(String(body.prompt || ""), {
+        size: body.size ? String(body.size) : undefined,
+      });
       return sendJson(res, result.ok ? 200 : 400, result);
+    }
+
+    // 提示词优化：把口语描述扩写成专业绘画 prompt
+    if (pathname === "/api/image/optimize" && req.method === "POST") {
+      const body = await readJsonBody(req);
+      const prompt = String(body.prompt || "").trim();
+      if (!prompt) {
+        return sendJson(res, 400, { ok: false, error: "请输入画面描述" });
+      }
+      const optimized = await optimizeImagePrompt(prompt);
+      return sendJson(res, 200, { ok: true, prompt: optimized });
     }
 
     // 图片展示代理：未保存到本地的图片，经后端转发给浏览器（绕过跨域）
@@ -132,7 +197,10 @@ const server = http.createServer(async (req, res) => {
       }
       const imgRes = await fetch(imageUrl);
       if (!imgRes.ok) {
-        return sendJson(res, 502, { ok: false, error: `图片拉取失败（${imgRes.status}）` });
+        return sendJson(res, 502, {
+          ok: false,
+          error: `图片拉取失败（${imgRes.status}）`,
+        });
       }
       const buffer = Buffer.from(await imgRes.arrayBuffer());
       res.writeHead(200, {
@@ -146,7 +214,10 @@ const server = http.createServer(async (req, res) => {
     // 手动保存到本地
     if (pathname === "/api/image/save" && req.method === "POST") {
       const body = await readJsonBody(req);
-      const result = await saveImageRaw(body.url, body.prompt);
+      const result = await saveImageRaw(
+        String(body.url || ""),
+        String(body.prompt || "")
+      );
       return sendJson(res, result.ok ? 200 : 500, result);
     }
 
@@ -161,7 +232,16 @@ const server = http.createServer(async (req, res) => {
         return sendJson(res, 404, { ok: false, error: "文件不存在" });
       }
       const ext = path.extname(name).slice(1).toLowerCase();
-      const mime = { png: "image/png", jpg: "image/jpeg", jpeg: "image/jpeg", webp: "image/webp", gif: "image/gif" }[ext] || "application/octet-stream";
+      const mime =
+        (
+          {
+            png: "image/png",
+            jpg: "image/jpeg",
+            jpeg: "image/jpeg",
+            webp: "image/webp",
+            gif: "image/gif",
+          } as Record<string, string>
+        )[ext] || "application/octet-stream";
       res.writeHead(200, {
         "Content-Type": mime,
         "Access-Control-Allow-Origin": "*",
@@ -178,10 +258,15 @@ const server = http.createServer(async (req, res) => {
       }
       const imgRes = await fetch(imageUrl);
       if (!imgRes.ok) {
-        return sendJson(res, 502, { ok: false, error: `图片拉取失败（${imgRes.status}）` });
+        return sendJson(res, 502, {
+          ok: false,
+          error: `图片拉取失败（${imgRes.status}）`,
+        });
       }
       const buffer = Buffer.from(await imgRes.arrayBuffer());
-      const name = String(query.name || "image").replace(/[\\/:*?"<>|\s]/g, "_").slice(0, 50);
+      const name = String(query.name || "image")
+        .replace(/[\\/:*?"<>|\s]/g, "_")
+        .slice(0, 50);
       res.writeHead(200, {
         "Content-Type": imgRes.headers.get("content-type") || "image/png",
         "Content-Disposition": `attachment; filename="${encodeURIComponent(name)}.png"`,
@@ -193,7 +278,10 @@ const server = http.createServer(async (req, res) => {
 
     sendJson(res, 404, { ok: false, error: "接口不存在" });
   } catch (err) {
-    sendJson(res, 500, { ok: false, error: err.message });
+    sendJson(res, 500, {
+      ok: false,
+      error: err instanceof Error ? err.message : String(err),
+    });
   }
 });
 

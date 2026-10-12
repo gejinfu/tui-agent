@@ -1,7 +1,9 @@
 /**
  * 工具：获取当前时间
  */
-const timeTool = {
+import type { Tool } from "../types";
+
+const timeTool: Tool = {
   name: "get_current_time",
   description: "获取当前时间。当你需要知道现在几点、今天是几号时使用。",
   parameters: { type: "object", properties: {} },

@@ -1,13 +1,41 @@
 /**
  * 音乐工具：网易云音乐搜索
  */
+import type { Tool, Result } from "../types";
+
+/** 歌曲信息 */
+export interface Song {
+  id: number;
+  name: string;
+  artists: string;
+  album: string;
+  duration: number;
+  url: string;
+}
+
+export interface MusicSearchOptions {
+  page?: number | string;
+  pageSize?: number | string;
+}
+
+interface NeteaseSongItem {
+  id: number;
+  name: string;
+  artists?: { name: string }[];
+  album?: { name: string };
+  duration?: number;
+}
 
 /**
  * 音乐搜索（结构化结果，供 TUI 和 HTTP API 复用）
  * options.page / options.pageSize 控制分页，默认第 1 页、每页 10 条
- * 返回 { ok: true, total, page, pageSize, songs } 或 { ok: false, error }
  */
-export async function searchMusicRaw(keywordRaw, options = {}) {
+export async function searchMusicRaw(
+  keywordRaw: unknown,
+  options: MusicSearchOptions = {}
+): Promise<
+  Result<{ total: number; page: number; pageSize: number; songs: Song[] }>
+> {
   const keyword = String(keywordRaw || "").trim();
   if (!keyword) return { ok: false, error: "请提供搜索关键词" };
 
@@ -24,12 +52,20 @@ export async function searchMusicRaw(keywordRaw, options = {}) {
       headers: { Referer: "https://music.163.com/" },
       signal: AbortSignal.timeout(10000),
     });
-    const json = await res.json();
+    const json = (await res.json()) as {
+      result?: { songs?: NeteaseSongItem[]; songCount?: number };
+    };
     const list = json?.result?.songs;
     if (!Array.isArray(list) || list.length === 0) {
-      return { ok: true, total: json?.result?.songCount || 0, page, pageSize, songs: [] };
+      return {
+        ok: true,
+        total: json?.result?.songCount || 0,
+        page,
+        pageSize,
+        songs: [],
+      };
     }
-    const songs = list.map((s) => ({
+    const songs: Song[] = list.map((s) => ({
       id: s.id,
       name: s.name,
       artists: s.artists?.map((a) => a.name).join("/") || "未知歌手",
@@ -45,11 +81,14 @@ export async function searchMusicRaw(keywordRaw, options = {}) {
       songs,
     };
   } catch (err) {
-    return { ok: false, error: `搜索音乐失败：${err.message}` };
+    return {
+      ok: false,
+      error: `搜索音乐失败：${err instanceof Error ? err.message : String(err)}`,
+    };
   }
 }
 
-const musicTool = {
+const musicTool: Tool = {
   name: "search_music",
   description:
     "搜索歌曲信息（歌名、歌手、专辑、在线播放链接）。支持按歌名或歌手名搜索，如：晴天、周杰伦、七里香。",
@@ -70,7 +109,9 @@ const musicTool = {
       return `未找到与「${String(args.keyword || "").trim()}」相关的歌曲`;
     }
 
-    const lines = [`找到 ${result.total} 首相关歌曲（展示前 ${result.songs.length} 首）：`];
+    const lines = [
+      `找到 ${result.total} 首相关歌曲（展示前 ${result.songs.length} 首）：`,
+    ];
     result.songs.forEach((s, i) => {
       lines.push(
         `${i + 1}. 《${s.name}》 - ${s.artists}\n` +

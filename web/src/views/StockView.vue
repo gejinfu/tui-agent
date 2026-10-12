@@ -25,7 +25,12 @@
       </el-tag>
     </div>
 
-    <el-card v-if="quote" class="quote-card" shadow="never">
+    <!-- 加载骨架屏 -->
+    <el-card v-if="loading" class="quote-card" shadow="never">
+      <el-skeleton animated :rows="6" />
+    </el-card>
+
+    <el-card v-else-if="quote" class="quote-card" shadow="never">
       <template #header>
         <div class="card-header">
           <div>
@@ -70,18 +75,43 @@
       />
     </el-card>
 
-    <el-empty v-else-if="!loading" description="输入股票代码或名称开始查询" />
+    <el-empty v-else description="输入股票代码或名称开始查询">
+      <template #image>
+        <div class="empty-icon-wrap">📈</div>
+      </template>
+    </el-empty>
   </div>
 </template>
 
-<script setup>
+<script setup lang="ts">
 import { ref, computed } from 'vue'
 import { ElMessage } from 'element-plus'
 import { stockApi } from '../api'
 
+/** 股票行情数据 */
+interface StockQuote {
+  name: string
+  code: string
+  market: string
+  price: string
+  prevClose: string
+  open: string
+  high: string
+  low: string
+  change: string
+  pct: string
+  volumeHands: number
+  amountWan: number
+  turnoverRate: string
+  pe: string
+  totalMv: string
+  pb: string
+  dataTime: string
+}
+
 const keyword = ref('')
 const loading = ref(false)
-const quote = ref(null)
+const quote = ref<StockQuote | null>(null)
 
 const quickTags = ['贵州茅台', '平安银行', '600519', '000001']
 
@@ -111,22 +141,26 @@ async function handleSearch() {
   loading.value = true
   quote.value = null
   try {
-    const res = await stockApi.query(kw)
+    const res = (await stockApi.query(kw)) as { data: StockQuote }
     quote.value = res.data
   } catch (err) {
-    ElMessage.error(err.message)
+    ElMessage.error(err instanceof Error ? err.message : String(err))
   } finally {
     loading.value = false
   }
 }
 
-function searchTag(tag) {
+function searchTag(tag: string) {
   keyword.value = tag
   handleSearch()
 }
 </script>
 
 <style scoped>
+.stock-view {
+  animation: page-fade-in 0.3s ease;
+}
+
 .search-input {
   max-width: 560px;
 }
@@ -141,7 +175,7 @@ function searchTag(tag) {
 
 .quick-label {
   font-size: 13px;
-  color: #909399;
+  color: var(--ink-3);
 }
 
 .quick-tag {
@@ -150,6 +184,7 @@ function searchTag(tag) {
 
 .quote-card {
   margin-top: 20px;
+  animation: page-fade-in 0.35s ease;
 }
 
 .card-header {
@@ -170,7 +205,7 @@ function searchTag(tag) {
 
 .data-time {
   font-size: 12px;
-  color: #909399;
+  color: var(--ink-3);
 }
 
 .price-row {
@@ -181,8 +216,9 @@ function searchTag(tag) {
 }
 
 .price {
-  font-size: 36px;
+  font-size: 38px;
   font-weight: 700;
+  letter-spacing: -0.5px;
 }
 
 .change {
@@ -199,7 +235,7 @@ function searchTag(tag) {
 }
 
 .flat {
-  color: #909399;
+  color: var(--ink-3);
 }
 
 .quote-desc {
@@ -208,5 +244,40 @@ function searchTag(tag) {
 
 .tip {
   margin-top: 4px;
+}
+
+.empty-icon-wrap {
+  font-size: 56px;
+  line-height: 1;
+}
+
+/* ============ 响应式 ============ */
+@media (max-width: 639px) {
+  .search-input {
+    max-width: 100%;
+  }
+  .price {
+    font-size: 30px;
+  }
+  .price-row {
+    flex-wrap: wrap;
+    gap: 8px;
+  }
+  .card-header {
+    flex-wrap: wrap;
+    gap: 6px;
+  }
+  /* 描述列表小屏改单列 */
+  .quote-desc :deep(.el-descriptions__body) {
+    display: block;
+  }
+  .quote-desc :deep(.el-descriptions__tr) {
+    display: flex;
+  }
+  .quote-desc :deep(.el-descriptions-item) {
+    flex: 1;
+    min-width: 50%;
+    box-sizing: border-box;
+  }
 }
 </style>

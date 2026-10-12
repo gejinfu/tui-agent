@@ -19,12 +19,21 @@
       </el-input>
     </div>
 
-    <div v-loading="loading" class="weapon-grid">
+    <div v-loading="false" class="weapon-grid">
+      <!-- 加载骨架 -->
+      <template v-if="loading">
+        <el-card v-for="i in 8" :key="i" class="weapon-card" shadow="never">
+          <el-skeleton animated :rows="2" />
+        </el-card>
+      </template>
+
       <el-card
-        v-for="w in weapons"
+        v-else
+        v-for="(w, i) in weapons"
         :key="w.name"
         class="weapon-card"
         shadow="hover"
+        :style="{ animationDelay: `${Math.min(i * 30, 300)}ms` }"
         @click="showDetail(w.name)"
       >
         <div class="weapon-title">
@@ -74,41 +83,55 @@
   </div>
 </template>
 
-<script setup>
+<script setup lang="ts">
 import { ref, onMounted } from 'vue'
 import { ElMessage } from 'element-plus'
 import { weaponApi } from '../api'
 
+/** 武器数据结构 */
+interface Weapon {
+  name: string
+  aliases: string[]
+  category: string
+  ammo: string
+  damage: number
+  rpm: number | '-'
+  mag: string
+  modes: string
+  source: string
+  features: string
+}
+
 const categories = ['突击步枪', '冲锋枪', '狙击枪', '精确射手步枪', '轻机枪']
 
 const category = ref('')
-const weapons = ref([])
+const weapons = ref<Weapon[]>([])
 const loading = ref(false)
 const searchName = ref('')
 const searching = ref(false)
 
 const drawerVisible = ref(false)
-const detail = ref(null)
+const detail = ref<Weapon | null>(null)
 
 async function loadWeapons() {
   loading.value = true
   try {
-    const res = await weaponApi.list(category.value)
+    const res = (await weaponApi.list(category.value || undefined)) as { data: Weapon[] }
     weapons.value = res.data
   } catch (err) {
-    ElMessage.error(err.message)
+    ElMessage.error(err instanceof Error ? err.message : String(err))
   } finally {
     loading.value = false
   }
 }
 
-async function showDetail(name) {
+async function showDetail(name: string) {
   try {
-    const res = await weaponApi.detail(name)
+    const res = (await weaponApi.detail(name)) as { data: Weapon }
     detail.value = res.data
     drawerVisible.value = true
   } catch (err) {
-    ElMessage.error(err.message)
+    ElMessage.error(err instanceof Error ? err.message : String(err))
   }
 }
 
@@ -130,6 +153,10 @@ onMounted(loadWeapons)
 </script>
 
 <style scoped>
+.weapon-view {
+  animation: page-fade-in 0.3s ease;
+}
+
 .toolbar {
   display: flex;
   justify-content: space-between;
@@ -150,13 +177,17 @@ onMounted(loadWeapons)
   min-height: 200px;
 }
 
+/* 交错入场 */
 .weapon-card {
   cursor: pointer;
-  transition: transform 0.15s;
+  transition: all 0.25s ease;
+  animation: page-fade-in 0.4s ease both;
+  opacity: 0;
 }
 
 .weapon-card:hover {
-  transform: translateY(-2px);
+  transform: translateY(-3px);
+  box-shadow: var(--card-shadow-hover);
 }
 
 .weapon-title {
@@ -169,23 +200,25 @@ onMounted(loadWeapons)
 .weapon-name {
   font-size: 16px;
   font-weight: 600;
+  color: var(--ink-1);
 }
 
 .weapon-meta {
   display: flex;
   justify-content: space-between;
   font-size: 13px;
-  color: #606266;
+  color: var(--ink-2);
   margin-bottom: 8px;
 }
 
 .weapon-meta b {
-  color: #303133;
+  color: var(--brand-primary);
+  font-weight: 700;
 }
 
 .weapon-ammo {
   font-size: 12px;
-  color: #909399;
+  color: var(--ink-3);
 }
 
 .alias-tag {
@@ -201,5 +234,34 @@ onMounted(loadWeapons)
 
 .tip {
   margin-top: 16px;
+}
+
+/* ============ 响应式 ============ */
+@media (max-width: 639px) {
+  .toolbar {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 12px;
+  }
+  .search-input {
+    max-width: 100%;
+  }
+  /* 分类按钮允许横向滚动 */
+  .toolbar :deep(.el-radio-group) {
+    display: flex;
+    overflow-x: auto;
+    padding-bottom: 4px;
+  }
+  .toolbar :deep(.el-radio-button) {
+    flex-shrink: 0;
+  }
+  .weapon-grid {
+    grid-template-columns: repeat(auto-fill, minmax(160px, 1fr));
+    gap: 12px;
+  }
+  /* 详情抽屉全屏 */
+  .weapon-view :deep(.el-drawer) {
+    width: 100% !important;
+  }
 }
 </style>

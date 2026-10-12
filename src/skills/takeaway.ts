@@ -39,6 +39,6 @@ export const TAKEAWAY_SKILL_PROMPT = `你现在具备「点外卖助手」能力
 /**
  * 获取所有 Skill 提示词（可扩展）
  */
-export function getSkillPrompts() {
+export function getSkillPrompts(): string[] {
   return [TAKEAWAY_SKILL_PROMPT];
 }

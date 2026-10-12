@@ -7,7 +7,21 @@
  * 注意：游戏版本更新会调整数值，仅供参考，以游戏内实际为准。
  */
 
-export const WEAPONS = [
+/** 武器数据结构 */
+export interface Weapon {
+  name: string;
+  aliases: string[];
+  category: string;
+  ammo: string;
+  damage: number;
+  rpm: number | "-";
+  mag: string;
+  modes: string;
+  source: string;
+  features: string;
+}
+
+export const WEAPONS: Weapon[] = [
   // ============ 突击步枪 ============
   {
     name: "M416",
@@ -238,7 +252,7 @@ export const WEAPONS = [
 /**
  * 按名称/别名查找武器（大小写不敏感，支持模糊包含）
  */
-export function findWeapon(keyword) {
+export function findWeapon(keyword: unknown): Weapon | null {
   const k = String(keyword || "").trim().toLowerCase();
   if (!k) return null;
   // 1. 精确匹配名称或别名

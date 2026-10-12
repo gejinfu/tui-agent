@@ -11,11 +11,15 @@
   "dependencies": {
     "@element-plus/icons-vue": "^2.3.1",
     "element-plus": "^2.8.8",
+    "markdown-it": "^15.0.2",
     "vue": "^3.5.12",
     "vue-router": "^4.6.4"
   },
   "devDependencies": {
+    "@types/markdown-it": "^14.2.0",
     "@vitejs/plugin-vue": "^5.1.4",
-    "vite": "^5.4.10"
+    "typescript": "~5.6",
+    "vite": "^5.4.10",
+    "vue-tsc": "^3.3.13"
   }
 }

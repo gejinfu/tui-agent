@@ -1,7 +1,9 @@
 /**
  * 工具：数学表达式计算
  */
-const calculatorTool = {
+import type { Tool } from "../types";
+
+const calculatorTool: Tool = {
   name: "calculator",
   description: "执行数学计算。当你需要计算数值、做加减乘除时使用。",
   parameters: {

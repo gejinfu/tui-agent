@@ -2,12 +2,34 @@
  * GitHub 工具：查询仓库最近提交记录
  * 使用 GitHub REST API 获取提交列表
  */
+import type { Tool, Result } from "../types";
+
+/** 提交信息 */
+export interface CommitInfo {
+  sha: string;
+  message: string;
+  author: string;
+  date: string;
+  url: string;
+}
+
+interface GitHubCommitItem {
+  sha?: string;
+  commit?: {
+    message?: string;
+    author?: { name?: string; date?: string };
+  };
+  html_url?: string;
+}
 
 /**
  * 查询 GitHub 仓库最近提交
- * 返回 { ok: true, data: [...] } 或 { ok: false, error }
  */
-export async function queryGitHubCommitsRaw(owner, repo, count = 5) {
+export async function queryGitHubCommitsRaw(
+  owner: string,
+  repo: string,
+  count = 5
+): Promise<Result<{ data: CommitInfo[] }>> {
   const url = `https://api.github.com/repos/${owner}/${repo}/commits?per_page=${count}`;
   try {
     const res = await fetch(url, {
@@ -19,13 +41,16 @@ export async function queryGitHubCommitsRaw(owner, repo, count = 5) {
     });
     if (!res.ok) {
       const errText = await res.text();
-      return { ok: false, error: `GitHub API 请求失败（${res.status}）：${errText}` };
+      return {
+        ok: false,
+        error: `GitHub API 请求失败（${res.status}）：${errText}`,
+      };
     }
-    const commits = await res.json();
+    const commits = (await res.json()) as GitHubCommitItem[];
     if (!Array.isArray(commits)) {
       return { ok: false, error: "GitHub API 返回格式异常" };
     }
-    const data = commits.map((c) => ({
+    const data: CommitInfo[] = commits.map((c) => ({
       sha: c.sha?.slice(0, 7) || "",
       message: c.commit?.message?.split("\n")[0] || "",
       author: c.commit?.author?.name || "",
@@ -34,14 +59,17 @@ export async function queryGitHubCommitsRaw(owner, repo, count = 5) {
     }));
     return { ok: true, data };
   } catch (err) {
-    return { ok: false, error: `查询 GitHub 提交失败：${err.message}` };
+    return {
+      ok: false,
+      error: `查询 GitHub 提交失败：${err instanceof Error ? err.message : String(err)}`,
+    };
   }
 }
 
 /**
  * 格式化提交列表为多行文本
  */
-function formatCommits(commits, owner, repo) {
+function formatCommits(commits: CommitInfo[], owner: string, repo: string): string {
   const lines = [`仓库 ${owner}/${repo} 最近 ${commits.length} 个提交：`, ""];
   commits.forEach((c, i) => {
     lines.push(`${i + 1}. [${c.sha}] ${c.message}`);
@@ -51,7 +79,7 @@ function formatCommits(commits, owner, repo) {
   return lines.join("\n");
 }
 
-const githubTool = {
+const githubTool: Tool = {
   name: "get_github_commits",
   description:
     "查询 GitHub 仓库最近的提交记录。输入仓库所有者（owner）和仓库名（repo），返回提交信息、作者和时间。",

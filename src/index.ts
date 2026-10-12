@@ -1,8 +1,9 @@
-import * as readline from "readline";// 引入读取模块
-import { runAgent } from "./agent.mjs";
+import * as readline from "node:readline"; // 引入读取模块
+import { runAgent } from "./agent";
+import type { ChatMessage } from "./types";
 
 // TUI 本地维护的历史对话（仅 user/assistant 文本消息）
-const history = [];
+const history: ChatMessage[] = [];
 
 const rl = readline.createInterface({
   input: process.stdin,
@@ -10,7 +11,7 @@ const rl = readline.createInterface({
   prompt: "\n你: ",
 });
 
-async function chat(userInput) {
+async function chat(userInput: string): Promise<void> {
   history.push({ role: "user", content: userInput });
 
   try {
@@ -24,14 +25,15 @@ async function chat(userInput) {
     history.push({ role: "assistant", content: reply });
     console.log(`\nAI: ${reply}`);
   } catch (err) {
-    console.error("API Error: " + err.message);
+    console.error("API Error: " + (err instanceof Error ? err.message : String(err)));
     console.log("\nAI: （请求出错了，请稍后再试）");
     history.pop();
   }
 }
 
-async function ask() {
-  if (rl.closed) return;
+async function ask(): Promise<void> {
+  // @types/node 未声明 closed 属性，运行时 Node 17+ 支持
+  if ((rl as readline.Interface & { closed?: boolean }).closed) return;
   rl.question("\n你: ", async (input) => {
     const trimmed = input.trim();
     if (!trimmed || trimmed === "exit" || trimmed === "quit") {

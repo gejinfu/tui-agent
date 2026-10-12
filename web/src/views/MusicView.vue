@@ -74,15 +74,33 @@
   </div>
 </template>
 
-<script setup>
+<script setup lang="ts">
 import { ref, computed } from 'vue'
 import { ElMessage } from 'element-plus'
 import { VideoPlay } from '@element-plus/icons-vue'
 import { musicApi } from '../api'
 
+/** 歌曲信息 */
+interface Song {
+  id: number
+  name: string
+  artists: string
+  album: string
+  duration: number
+  url: string
+}
+
+/** 搜索接口响应 */
+interface MusicSearchResponse {
+  total: number
+  page: number
+  pageSize: number
+  songs: Song[]
+}
+
 const keyword = ref('')
 const loading = ref(false)
-const songs = ref([])
+const songs = ref<Song[]>([])
 const total = ref(0)
 const currentPage = ref(1)
 const pageSize = ref(10)
@@ -94,7 +112,7 @@ const quickTags = ['晴天', '周杰伦', '七里香', '林俊杰']
 
 const totalPages = computed(() => Math.max(1, Math.ceil(total.value / pageSize.value)))
 
-function formatDuration(ms) {
+function formatDuration(ms: number): string {
   if (!ms) return '-'
   const totalSec = Math.floor(ms / 1000)
   const min = Math.floor(totalSec / 60)
@@ -105,14 +123,14 @@ function formatDuration(ms) {
 async function fetchSongs() {
   loading.value = true
   try {
-    const res = await musicApi.search(activeKeyword.value, currentPage.value, pageSize.value)
+    const res = (await musicApi.search(activeKeyword.value, currentPage.value, pageSize.value)) as MusicSearchResponse
     songs.value = res.songs
     total.value = res.total
     // 以后端回写的页码为准
     currentPage.value = res.page
     pageSize.value = res.pageSize
   } catch (err) {
-    ElMessage.error(err.message)
+    ElMessage.error(err instanceof Error ? err.message : String(err))
   } finally {
     loading.value = false
   }
@@ -132,25 +150,29 @@ function handleSearch() {
 }
 
 // 翻页（含分页器跳转页码、上一页/下一页）
-function handlePageChange(page) {
+function handlePageChange(page: number) {
   currentPage.value = page
   fetchSongs()
 }
 
 // 改变每页条数后回到第一页重新查询
-function handleSizeChange(size) {
+function handleSizeChange(size: number) {
   pageSize.value = size
   currentPage.value = 1
   fetchSongs()
 }
 
-function searchTag(tag) {
+function searchTag(tag: string) {
   keyword.value = tag
   handleSearch()
 }
 </script>
 
 <style scoped>
+.music-view {
+  animation: page-fade-in 0.3s ease;
+}
+
 .search-input {
   max-width: 560px;
 }
@@ -165,7 +187,7 @@ function searchTag(tag) {
 
 .quick-label {
   font-size: 13px;
-  color: #909399;
+  color: var(--ink-3);
 }
 
 .quick-tag {
@@ -175,20 +197,22 @@ function searchTag(tag) {
 .result-tip {
   margin: 16px 0 10px;
   font-size: 13px;
-  color: #606266;
+  color: var(--ink-2);
 }
 
 .result-tip b {
-  color: #409eff;
+  color: var(--brand-primary);
 }
 
 .music-table {
   width: 100%;
+  box-shadow: var(--card-shadow);
+  overflow-x: auto;
 }
 
 .song-name {
   font-weight: 500;
-  color: #303133;
+  color: var(--ink-1);
 }
 
 .pagination-wrap {
@@ -198,5 +222,20 @@ function searchTag(tag) {
   align-items: center;
   flex-wrap: wrap;
   gap: 12px;
+}
+
+/* ============ 响应式 ============ */
+@media (max-width: 639px) {
+  .search-input {
+    max-width: 100%;
+  }
+  .pagination-wrap {
+    justify-content: center;
+  }
+  /* 分页器小屏简化布局 */
+  .pagination-wrap :deep(.el-pagination__jump),
+  .pagination-wrap :deep(.el-pagination__sizes) {
+    display: none;
+  }
 }
 </style>

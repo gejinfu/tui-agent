@@ -2,9 +2,22 @@
   <div class="image-page">
     <!-- 左侧：创作区 -->
     <div class="create-panel">
-      <div class="panel-title">
-        <el-icon><MagicStick /></el-icon>
-        AI 生图
+      <div class="prompt-head">
+        <div class="panel-title" style="margin-bottom: 0">
+          <span class="title-icon"><el-icon><MagicStick /></el-icon></span>
+          AI 生图
+        </div>
+        <el-button
+          text
+          type="primary"
+          size="small"
+          :loading="optimizing"
+          :disabled="!prompt.trim() || generating"
+          @click="optimizePrompt"
+        >
+          <el-icon v-if="!optimizing"><MagicStick /></el-icon>
+          优化描述
+        </el-button>
       </div>
 
       <el-input
@@ -61,8 +74,10 @@
     <div class="result-panel">
       <!-- 当前结果 -->
       <div class="current-result">
-        <div v-if="generating" class="result-loading" v-loading="true" element-loading-text="AI 正在创作中…">
-          <el-icon class="loading-icon"><Picture /></el-icon>
+        <div v-if="generating" class="result-loading" v-loading="true" element-loading-text="AI 正在创作中，约 10-20 秒…">
+          <div class="loading-icon-wrap">
+            <el-icon><Picture /></el-icon>
+          </div>
         </div>
 
         <div v-else-if="currentImage" class="result-image-wrap">
@@ -98,8 +113,11 @@
         </div>
 
         <div v-else class="result-empty">
-          <el-icon class="empty-icon"><Picture /></el-icon>
-          <div class="empty-text">在左侧描述画面，点击「立即生成」开始创作</div>
+          <div class="empty-icon-wrap">
+            <el-icon><Picture /></el-icon>
+          </div>
+          <div class="empty-title">开始你的创作</div>
+          <div class="empty-text">在左侧描述画面，点击「立即生成」，AI 为你绘制专属图片</div>
         </div>
       </div>
 
@@ -128,7 +146,7 @@
   </div>
 </template>
 
-<script setup>
+<script setup lang="ts">
 import { ref } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { MagicStick, Picture, Promotion, Download, Delete, FolderChecked, FolderAdd } from '@element-plus/icons-vue'
@@ -136,12 +154,42 @@ import { imageApi } from '../api'
 
 const HISTORY_KEY = 'tui-agent-image-history'
 
+/** 历史作品项 */
+interface ImageItem {
+  /** 展示地址（代理或本地） */
+  url: string
+  /** 远程 OSS 原地址 */
+  originUrl: string
+  /** 已保存到本地时的本地路径 */
+  localPath: string
+  prompt: string
+  size: string
+  createdAt: number
+}
+
+/** 生图接口响应 */
+interface GenerateResponse {
+  url: string
+  prompt: string
+  size: string
+  /** 自动落盘后的本地地址（后端已保存到 downloads/） */
+  localUrl?: string
+  localPath?: string
+}
+
+/** 保存接口响应 */
+interface SaveResponse {
+  localUrl: string
+  localPath: string
+}
+
 const prompt = ref('')
 const size = ref('1024*1024')
 const generating = ref(false)
 const saving = ref(false)
-const currentImage = ref(null)
-const history = ref(loadHistory())
+const optimizing = ref(false)
+const currentImage = ref<ImageItem | null>(null)
+const history = ref<ImageItem[]>(loadHistory())
 
 const sizeOptions = [
   { value: '1024*1024', name: '方形 1:1', shape: { width: '28px', height: '28px' } },
@@ -156,9 +204,11 @@ const examples = [
   '可爱的柴犬穿着宇航服，漂浮在星空中',
 ]
 
-function loadHistory() {
+function loadHistory(): ImageItem[] {
   try {
-    return JSON.parse(localStorage.getItem(HISTORY_KEY) || '[]')
+    const list = JSON.parse(localStorage.getItem(HISTORY_KEY) || '[]') as ImageItem[]
+    // 只保留已落盘的记录：远程 OSS 链接 24h 过期，未落盘的必然裂图
+    return list.filter((i) => i.localPath)
   } catch {
     return []
   }
@@ -177,12 +227,14 @@ async function generate() {
 
   generating.value = true
   try {
-    const res = await imageApi.generate(text, size.value)
-    const item = {
-      // 展示走后端代理（远程 OSS 链接浏览器无法直连）
-      url: `${API_BASE}/api/image/view?url=${encodeURIComponent(res.url)}`,
+    const res = (await imageApi.generate(text, size.value)) as GenerateResponse
+    const item: ImageItem = {
+      // 后端已自动落盘，优先用本地地址（永不过期）；落盘失败才走远程代理
+      url: res.localUrl
+        ? `${API_BASE}${res.localUrl}`
+        : `${API_BASE}/api/image/view?url=${encodeURIComponent(res.url)}`,
       originUrl: res.url,
-      localPath: '',
+      localPath: res.localPath || '',
       prompt: res.prompt,
       size: res.size,
       createdAt: Date.now(),
@@ -192,24 +244,42 @@ async function generate() {
     saveHistory()
     ElMessage.success('图片生成成功')
   } catch (err) {
-    ElMessage.error(err.message)
+    ElMessage.error(err instanceof Error ? err.message : String(err))
   } finally {
     generating.value = false
   }
 }
 
+// 调大模型把口语描述扩写成专业绘画 prompt
+async function optimizePrompt() {
+  const text = prompt.value.trim()
+  if (!text || optimizing.value) return
+  optimizing.value = true
+  try {
+    const res = (await imageApi.optimize(text)) as { prompt: string }
+    prompt.value = res.prompt
+    ElMessage.success('描述已优化，可直接生成')
+  } catch (err) {
+    ElMessage.error(err instanceof Error ? err.message : String(err))
+  } finally {
+    optimizing.value = false
+  }
+}
+
 // 下载走后端代理，跨域 OSS 链接直接 download 无效
-function downloadUrl(item) {
+// 文件名只取前 30 字，避免超长提示词拼出巨型 URL（后端也会再截断）
+function downloadUrl(item: ImageItem): string {
   const target = item.originUrl || item.url
-  return `${API_BASE}/api/image/download?url=${encodeURIComponent(target)}&name=${encodeURIComponent(item.prompt || 'image')}`
+  const name = (item.prompt || 'image').slice(0, 30)
+  return `${API_BASE}/api/image/download?url=${encodeURIComponent(target)}&name=${encodeURIComponent(name)}`
 }
 
 // 手动保存到本地 downloads/
-async function saveToLocal(item) {
+async function saveToLocal(item: ImageItem) {
   if (saving.value || item.localPath) return
   saving.value = true
   try {
-    const res = await imageApi.save(item.originUrl || item.url, item.prompt)
+    const res = (await imageApi.save(item.originUrl || item.url, item.prompt)) as SaveResponse
     item.localPath = res.localPath
     // 保存成功后切换为本地地址展示，并同步历史记录
     item.url = res.localUrl
@@ -221,7 +291,7 @@ async function saveToLocal(item) {
     saveHistory()
     ElMessage.success('已保存到本地 downloads/ 目录')
   } catch (err) {
-    ElMessage.error(err.message)
+    ElMessage.error(err instanceof Error ? err.message : String(err))
   } finally {
     saving.value = false
   }
@@ -268,8 +338,30 @@ function clearHistory() {
   color: #303133;
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 10px;
   margin-bottom: 18px;
+}
+
+/* 标题图标：品牌渐变圆角徽章 */
+.title-icon {
+  width: 34px;
+  height: 34px;
+  border-radius: 10px;
+  background: var(--brand-gradient);
+  color: #fff;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 17px;
+  box-shadow: 0 4px 12px rgba(99, 102, 241, 0.35);
+}
+
+/* 标题行：左侧标题 + 右侧「优化描述」按钮 */
+.prompt-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 14px;
 }
 
 .prompt-input :deep(.el-textarea__inner) {
@@ -285,15 +377,27 @@ function clearHistory() {
 .prompt-input :deep(.el-textarea.is-focus .el-textarea__inner),
 .prompt-input :deep(.el-textarea:focus-within .el-textarea__inner) {
   background: #fff;
-  border-color: #409eff;
-  box-shadow: 0 0 0 4px rgba(64, 158, 255, 0.12);
+  border-color: var(--brand-primary);
+  box-shadow: 0 0 0 4px rgba(99, 102, 241, 0.12);
 }
 
+/* 分区小标题：左侧品牌渐变条 */
 .field-label {
   font-size: 13px;
   font-weight: 600;
   color: #606266;
   margin: 18px 0 10px;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+}
+
+.field-label::before {
+  content: '';
+  width: 3px;
+  height: 12px;
+  border-radius: 2px;
+  background: var(--brand-gradient);
 }
 
 /* 尺寸选择 */
@@ -317,11 +421,13 @@ function clearHistory() {
 
 .size-option:hover {
   border-color: #c6d9f1;
+  transform: translateY(-1px);
 }
 
 .size-option.active {
-  border-color: #409eff;
-  background: rgba(64, 158, 255, 0.06);
+  border-color: var(--brand-primary);
+  background: rgba(99, 102, 241, 0.07);
+  box-shadow: 0 4px 12px rgba(99, 102, 241, 0.15);
 }
 
 .size-shape {
@@ -330,7 +436,7 @@ function clearHistory() {
 }
 
 .size-option.active .size-shape {
-  border-color: #409eff;
+  border-color: var(--brand-primary);
 }
 
 .size-name {
@@ -357,11 +463,14 @@ function clearHistory() {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+  border: 1px solid transparent;
 }
 
 .example-tag:hover {
-  background: #ecf5ff;
-  color: #409eff;
+  background: var(--brand-soft-bg);
+  color: var(--brand-primary-deep);
+  border-color: rgba(99, 102, 241, 0.25);
+  transform: translateY(-1px);
 }
 
 .generate-btn {
@@ -370,6 +479,7 @@ function clearHistory() {
   height: 44px;
   font-size: 15px;
   border-radius: 12px !important;
+  box-shadow: 0 4px 14px rgba(99, 102, 241, 0.35);
 }
 
 /* ============ 右侧结果区 ============ */
@@ -403,9 +513,24 @@ function clearHistory() {
   width: 100%;
 }
 
-.loading-icon {
-  font-size: 48px;
-  color: #c0c4cc;
+/* 加载中：品牌渐变圆环 + 呼吸动画 */
+.loading-icon-wrap {
+  width: 88px;
+  height: 88px;
+  border-radius: 50%;
+  background: var(--brand-gradient);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 38px;
+  color: #fff;
+  box-shadow: 0 8px 24px rgba(99, 102, 241, 0.35);
+  animation: pulse-breathe 2s ease-in-out infinite;
+}
+
+@keyframes pulse-breathe {
+  0%, 100% { transform: scale(1); opacity: 1; }
+  50% { transform: scale(1.06); opacity: 0.88; }
 }
 
 .result-image-wrap {
@@ -439,54 +564,100 @@ function clearHistory() {
   display: flex;
   align-items: center;
   gap: 12px;
+  flex-shrink: 0;
 }
 
 .result-saved {
-  display: flex;
+  display: inline-flex;
   align-items: center;
-  gap: 4px;
-  font-size: 13px;
-  color: #67c23a;
-}
-
-.result-prompt {
-  font-size: 13px;
-  color: #909399;
-  overflow: hidden;
-  text-overflow: ellipsis;
+  gap: 5px;
+  font-size: 12px;
+  font-weight: 500;
+  color: #52a43a;
+  background: #f0f9eb;
+  border: 1px solid #d9ecc9;
+  padding: 6px 12px;
+  border-radius: 999px;
   white-space: nowrap;
+  flex-shrink: 0;
 }
 
+/* 下载按钮：品牌渐变胶囊，与全站主按钮风格统一 */
 .result-download {
   flex-shrink: 0;
-  display: flex;
+  display: inline-flex;
   align-items: center;
-  gap: 4px;
-  font-size: 13px;
-  color: #409eff;
+  gap: 5px;
+  font-size: 12px;
+  font-weight: 500;
+  color: #fff;
+  background: var(--brand-gradient);
+  padding: 7px 14px;
+  border-radius: 999px;
   text-decoration: none;
+  box-shadow: 0 2px 8px rgba(99, 102, 241, 0.3);
+  transition: all 0.2s ease;
 }
 
 .result-download:hover {
-  text-decoration: underline;
+  background: var(--brand-gradient-hover);
+  box-shadow: 0 4px 14px rgba(99, 102, 241, 0.4);
+  transform: translateY(-1px);
+  text-decoration: none;
+}
+
+.result-download:active {
+  transform: translateY(0);
+}
+
+/* 长提示词：flex 子项需 min-width:0 才能收缩，最多两行后省略 */
+.result-prompt {
+  flex: 1;
+  min-width: 0;
+  font-size: 13px;
+  color: #909399;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  word-break: break-all;
+  line-height: 1.5;
 }
 
 .result-empty {
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: 14px;
+  gap: 12px;
   padding: 60px 20px;
 }
 
-.empty-icon {
-  font-size: 56px;
-  color: #dcdfe6;
+/* 空状态：柔和渐变圆底图标 */
+.empty-icon-wrap {
+  width: 96px;
+  height: 96px;
+  border-radius: 50%;
+  background: linear-gradient(135deg, #eef0fe 0%, #f3eefe 100%);
+  border: 1px solid rgba(99, 102, 241, 0.15);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 42px;
+  color: var(--brand-primary);
+  margin-bottom: 4px;
+}
+
+.empty-title {
+  font-size: 16px;
+  font-weight: 600;
+  color: #303133;
 }
 
 .empty-text {
-  font-size: 14px;
+  font-size: 13px;
   color: #909399;
+  text-align: center;
+  line-height: 1.6;
 }
 
 /* 历史记录：限高 + 内部滚动，不再挤压结果区 */
@@ -523,6 +694,12 @@ function clearHistory() {
   cursor: pointer;
   aspect-ratio: 1;
   background: #f4f4f5;
+  transition: all 0.25s ease;
+}
+
+.history-item:hover {
+  box-shadow: 0 8px 20px rgba(99, 102, 241, 0.2);
+  transform: translateY(-2px);
 }
 
 .history-item img {
@@ -548,5 +725,43 @@ function clearHistory() {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+/* ============ 响应式 ============ */
+
+/* 中屏：创作区收窄 */
+@media (min-width: 640px) and (max-width: 900px) {
+  .create-panel {
+    width: 280px;
+    padding: 18px;
+  }
+}
+
+/* 小屏：双栏改单栏上下堆叠 */
+@media (max-width: 639px) {
+  .image-page {
+    flex-direction: column;
+    height: auto;
+    min-height: calc(100vh - 80px);
+    gap: 14px;
+  }
+  .create-panel {
+    width: 100%;
+    flex-shrink: 0;
+    padding: 16px;
+  }
+  .current-result {
+    min-height: 320px;
+  }
+  .result-meta {
+    flex-wrap: wrap;
+  }
+  .history-section {
+    max-height: none;
+  }
+  .history-grid {
+    grid-template-columns: repeat(auto-fill, minmax(100px, 1fr));
+    gap: 8px;
+  }
 }
 </style>

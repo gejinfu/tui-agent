@@ -2,33 +2,56 @@
  * MCP 客户端基类：通过 stdio 与 MCP Server 通信
  * 遵循 Model Context Protocol 规范
  */
-import { spawn } from "child_process";
-import { EventEmitter } from "events";
+import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
+import { EventEmitter } from "node:events";
+import type { Tool } from "../../types";
+
+interface JsonRpcMessage {
+  jsonrpc?: string;
+  id?: number;
+  method?: string;
+  params?: Record<string, unknown>;
+  result?: unknown;
+  error?: { message?: string };
+}
+
+interface PendingRequest {
+  resolve: (value: unknown) => void;
+  reject: (reason: Error) => void;
+}
+
+interface MCPToolCallResult {
+  content?: { type: string; text?: string }[];
+}
 
 export class MCPClient extends EventEmitter {
-  /**
-   * @param {string} name - MCP Server 名称
-   * @param {string} command - 启动命令
-   * @param {string[]} args - 启动参数
-   * @param {Object} env - 环境变量
-   */
-  constructor(name, command, args = [], env = {}) {
+  name: string;
+  command: string;
+  args: string[];
+  env: NodeJS.ProcessEnv;
+  process: ChildProcessWithoutNullStreams | null = null;
+  requestId = 0;
+  pendingRequests = new Map<number, PendingRequest>();
+  tools: Tool[] = [];
+  initialized = false;
+
+  constructor(
+    name: string,
+    command: string,
+    args: string[] = [],
+    env: Record<string, string> = {}
+  ) {
     super();
     this.name = name;
     this.command = command;
     this.args = args;
     this.env = { ...process.env, ...env };
-    this.process = null;
-    this.requestId = 0;
-    this.pendingRequests = new Map();
-    this.tools = [];
-    this.initialized = false;
   }
 
   /**
    * 启动 MCP Server 进程
    */
-  async start() {
+  async start(): Promise<void> {
     return new Promise((resolve, reject) => {
       try {
         this.process = spawn(this.command, this.args, {
@@ -37,7 +60,7 @@ export class MCPClient extends EventEmitter {
         });
 
         let buffer = "";
-        this.process.stdout.on("data", (chunk) => {
+        this.process.stdout.on("data", (chunk: Buffer) => {
           buffer += chunk.toString();
           // MCP 使用 JSON-RPC over stdio，每条消息以换行分隔
           const lines = buffer.split("\n");
@@ -45,24 +68,24 @@ export class MCPClient extends EventEmitter {
           for (const line of lines) {
             if (!line.trim()) continue;
             try {
-              const msg = JSON.parse(line);
+              const msg = JSON.parse(line) as JsonRpcMessage;
               this.handleMessage(msg);
-            } catch (e) {
+            } catch {
               // 忽略非 JSON 输出
             }
           }
         });
 
-        this.process.stderr.on("data", (chunk) => {
+        this.process.stderr.on("data", (chunk: Buffer) => {
           const msg = chunk.toString().trim();
           if (msg) console.error(`[MCP ${this.name}] stderr: ${msg}`);
         });
 
-        this.process.on("error", (err) => {
+        this.process.on("error", (err: Error) => {
           reject(new Error(`MCP ${this.name} 启动失败: ${err.message}`));
         });
 
-        this.process.on("exit", (code) => {
+        this.process.on("exit", (code: number | null) => {
           this.initialized = false;
           this.emit("exit", code);
         });
@@ -87,7 +110,7 @@ export class MCPClient extends EventEmitter {
   /**
    * 发送 JSON-RPC 请求
    */
-  sendRequest(method, params = {}) {
+  sendRequest(method: string, params: Record<string, unknown> = {}): Promise<unknown> {
     return new Promise((resolve, reject) => {
       if (!this.process || !this.process.stdin.writable) {
         return reject(new Error("MCP 进程未启动或 stdin 不可写"));
@@ -118,14 +141,15 @@ export class MCPClient extends EventEmitter {
   /**
    * 处理 MCP Server 返回的消息
    */
-  handleMessage(msg) {
+  handleMessage(msg: JsonRpcMessage): void {
     if (msg.id && this.pendingRequests.has(msg.id)) {
-      const { resolve, reject } = this.pendingRequests.get(msg.id);
+      const pending = this.pendingRequests.get(msg.id);
       this.pendingRequests.delete(msg.id);
+      if (!pending) return;
       if (msg.error) {
-        reject(new Error(msg.error.message || "MCP 错误"));
+        pending.reject(new Error(msg.error.message || "MCP 错误"));
       } else {
-        resolve(msg.result);
+        pending.resolve(msg.result);
       }
     } else if (msg.method) {
       // 处理通知
@@ -136,12 +160,15 @@ export class MCPClient extends EventEmitter {
   /**
    * 发现 Server 提供的工具列表
    */
-  async listTools() {
-    const result = await this.sendRequest("tools/list");
+  async listTools(): Promise<Tool[]> {
+    const result = (await this.sendRequest("tools/list")) as {
+      tools?: { name: string; description?: string; inputSchema?: Tool["parameters"] }[];
+    };
     this.tools = (result.tools || []).map((t) => ({
       name: `${this.name}_${t.name}`,
       description: `[${this.name}] ${t.description || t.name}`,
-      parameters: t.inputSchema || { type: "object", properties: {} },
+      parameters: t.inputSchema || { type: "object" as const, properties: {} },
+      execute: async (args: Record<string, unknown>) => this.callTool(t.name, args),
       _mcpToolName: t.name,
       _mcpClient: this,
     }));
@@ -151,16 +178,16 @@ export class MCPClient extends EventEmitter {
   /**
    * 调用 MCP 工具
    */
-  async callTool(toolName, args) {
-    const result = await this.sendRequest("tools/call", {
+  async callTool(toolName: string, args: Record<string, unknown>): Promise<string> {
+    const result = (await this.sendRequest("tools/call", {
       name: toolName,
       arguments: args,
-    });
+    })) as MCPToolCallResult;
     // MCP 返回格式: { content: [{type: 'text', text: '...'}] }
     if (result.content && Array.isArray(result.content)) {
       return result.content
         .filter((c) => c.type === "text")
-        .map((c) => c.text)
+        .map((c) => c.text || "")
         .join("\n");
     }
     return JSON.stringify(result);
@@ -169,7 +196,7 @@ export class MCPClient extends EventEmitter {
   /**
    * 关闭连接
    */
-  async close() {
+  async close(): Promise<void> {
     if (this.process) {
       this.process.kill();
       this.process = null;

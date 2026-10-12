@@ -1,9 +1,10 @@
 /**
  * 和平精英武器工具：单把查询 + 分类列表
  */
-import { WEAPONS, findWeapon } from "../weapons-data.mjs";
+import { WEAPONS, findWeapon } from "../weapons-data";
+import type { Tool } from "../types";
 
-export const getPubgmWeaponTool = {
+export const getPubgmWeaponTool: Tool = {
   name: "get_pubgm_weapon",
   description:
     "查询和平精英（PUBG Mobile）单把武器的详细资料：武器类型、使用弹药、单发伤害、射速、弹匣容量、开火模式、获取方式和使用特点。支持正式名称和常见别名，如 M416（可输入 M4）、Kar98K（可输入 98k）、Groza（可输入 狗杂）、Vector（可输入 短剑）、M249（可输入 大菠萝）、DP-28（可输入 大盘鸡）等。",
@@ -37,7 +38,7 @@ export const getPubgmWeaponTool = {
   },
 };
 
-export const listPubgmWeaponsTool = {
+export const listPubgmWeaponsTool: Tool = {
   name: "list_pubgm_weapons",
   description:
     "列出武器库中收录的和平精英武器。不传参数时按分类列出全部武器；也可指定分类筛选，分类包括：突击步枪、冲锋枪、狙击枪、精确射手步枪、轻机枪。",
@@ -53,7 +54,7 @@ export const listPubgmWeaponsTool = {
   },
   execute: (args) => {
     const category = String(args.category || "").trim();
-    const groups = {};
+    const groups: Record<string, string[]> = {};
     for (const w of WEAPONS) {
       if (category && !w.category.includes(category)) continue;
       (groups[w.category] ||= []).push(w.name);
@@ -63,7 +64,9 @@ export const listPubgmWeaponsTool = {
       return `没有分类为「${category}」的武器。可用分类：突击步枪、冲锋枪、狙击枪、精确射手步枪、轻机枪。`;
     }
     const lines = keys.map((k) => `【${k}】${groups[k].join("、")}`);
-    lines.push(`共收录 ${keys.reduce((n, k) => n + groups[k].length, 0)} 把武器，可用 get_pubgm_weapon 查询详情。`);
+    lines.push(
+      `共收录 ${keys.reduce((n, k) => n + groups[k].length, 0)} 把武器，可用 get_pubgm_weapon 查询详情。`
+    );
     return lines.join("\n");
   },
 };

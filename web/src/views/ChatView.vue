@@ -27,8 +27,46 @@
       </div>
     </div>
 
+    <!-- 移动端会话抽屉 -->
+    <el-drawer
+      v-model="sessionDrawer"
+      direction="ltr"
+      size="272px"
+      title="会话列表"
+      class="session-drawer"
+    >
+      <el-button type="primary" class="new-session-btn" style="margin: 0 0 12px; width: 100%" @click="createSession(); sessionDrawer = false">
+        <el-icon><Plus /></el-icon>
+        新建会话
+      </el-button>
+      <div class="session-list">
+        <div
+          v-for="s in sessions"
+          :key="s.id"
+          class="session-item"
+          :class="{ active: s.id === activeId }"
+          @click="switchSession(s.id); sessionDrawer = false"
+        >
+          <el-icon class="session-icon"><ChatDotRound /></el-icon>
+          <span class="session-title" :title="s.title">{{ s.title }}</span>
+          <el-icon class="session-del" @click.stop="deleteSession(s.id)">
+            <Close />
+          </el-icon>
+        </div>
+        <div v-if="sessions.length === 0" class="session-empty">
+          暂无会话，点击上方新建
+        </div>
+      </div>
+    </el-drawer>
+
     <!-- 右侧对话区 -->
     <div class="chat-main">
+      <!-- 移动端会话切换栏 -->
+      <div class="mobile-session-bar" @click="sessionDrawer = true">
+        <el-icon><ChatDotRound /></el-icon>
+        <span class="mobile-session-title">{{ sessions.find(s => s.id === activeId)?.title || '会话' }}</span>
+        <el-icon><ArrowDown /></el-icon>
+      </div>
       <div ref="messageBox" class="message-box">
         <div
           v-for="(msg, i) in currentMessages"
@@ -47,7 +85,7 @@
                 <div class="step-head" @click="toggleStep(i, si)">
                   <span class="step-title">
                     <el-icon><Tools /></el-icon>
-                    调用工具：{{ step.name }}
+                    {{ friendlyToolName(step.name) }}
                   </span>
                   <span class="step-args">{{ formatArgs(step.args) }}</span>
                   <el-icon class="step-arrow" :class="{ open: openSteps[activeId + '-' + i + '-' + si] }">
@@ -66,18 +104,14 @@
                 'bubble-error': msg.error,
               }"
             >
+              <!-- 助手消息：完成后用 Markdown 渲染；流式进行中先按纯文本展示 -->
               <template v-if="msg.content">
-                <template v-for="(part, pi) in parseContent(msg.content)" :key="pi">
-                  <el-image
-                    v-if="part.type === 'image'"
-                    :src="part.value"
-                    fit="contain"
-                    class="msg-image"
-                    :preview-src-list="[part.value]"
-                    preview-teleported
-                  />
-                  <span v-else>{{ part.value }}</span>
-                </template>
+                <div
+                  v-if="msg.role === 'assistant' && !msg.loading"
+                  class="markdown-body"
+                  v-html="renderMarkdown(msg.content)"
+                ></div>
+                <span v-else class="plain-text">{{ msg.content }}</span>
               </template>
               <span v-else-if="msg.loading" class="typing">
                 <i></i><i></i><i></i>
@@ -127,17 +161,42 @@
   </div>
 </template>
 
-<script setup>
+<script setup lang="ts">
 import { ref, reactive, computed, nextTick, watch } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { Promotion, Plus, Close, Tools, ArrowDown, ChatDotRound } from '@element-plus/icons-vue'
-import { chatApi } from '../api'
+import MarkdownIt from 'markdown-it'
+import { chatSendStream, type ChatMessage } from '../api'
 
 const STORAGE_KEY = 'tui-agent-sessions'
 
-const WELCOME = '你好！我是 TUI Agent 智能客服助手 🤖\n我可以帮你查询股票行情、和平精英武器资料、搜索歌曲，还能查时间天气和做数学计算。试试下方的能力卡片，或直接输入问题 👇'
+/** 工具调用步骤 */
+interface AgentStep {
+  name: string
+  args: Record<string, unknown>
+  result: string
+}
+
+/** 前端会话消息（扩展后端 ChatMessage，加本地状态字段） */
+interface UiMessage extends ChatMessage {
+  local?: boolean
+  loading?: boolean
+  error?: boolean
+  steps?: AgentStep[]
+}
+
+/** 会话结构 */
+interface Session {
+  id: string
+  title: string
+  messages: UiMessage[]
+  createdAt: number
+}
+
+const WELCOME = '你好！我是 TUI Agent 智能客服助手 🤖\n我可以联网搜索实时资讯、查询股票行情、和平精英武器资料、搜索歌曲，还能查时间天气、做数学计算和 AI 生图。试试下方的能力卡片，或直接输入问题 👇'
 
 const capabilities = [
+  { icon: '🔍', name: '联网搜索', desc: '搜索实时资讯和新闻', text: '搜一下今天有什么科技新闻' },
   { icon: '📈', name: '股票行情', desc: '查询 A 股实时行情', text: '贵州茅台现在股价多少？' },
   { icon: '🔫', name: '武器图鉴', desc: '和平精英武器资料', text: '98k 和 AWM 哪个伤害高？' },
   { icon: '🎵', name: '音乐搜索', desc: '搜索歌曲信息', text: '帮我搜一下周杰伦的晴天' },
@@ -146,8 +205,8 @@ const capabilities = [
 ]
 
 // 会话列表（持久化到 localStorage）
-const sessions = ref(loadSessions())
-const activeId = ref(sessions.value.length ? sessions.value[0].id : null)
+const sessions = ref<Session[]>(loadSessions())
+const activeId = ref<string | null>(sessions.value.length ? sessions.value[0].id : null)
 
 // 当前会话消息
 const currentMessages = computed(() => {
@@ -159,18 +218,19 @@ const isFresh = computed(() => currentMessages.value.length <= 1)
 
 const input = ref('')
 const loading = ref(false)
-const messageBox = ref(null)
-const openSteps = reactive({})
+const messageBox = ref<HTMLElement | null>(null)
+const openSteps = reactive<Record<string, boolean>>({})
+const sessionDrawer = ref(false)
 
 // 启动时若无会话，自动创建一个
 if (!activeId.value) {
   createSession()
 }
 
-function loadSessions() {
+function loadSessions(): Session[] {
   try {
     const raw = localStorage.getItem(STORAGE_KEY)
-    return raw ? JSON.parse(raw) : []
+    return raw ? (JSON.parse(raw) as Session[]) : []
   } catch {
     return []
   }
@@ -192,11 +252,11 @@ function createSession() {
   saveSessions()
 }
 
-function switchSession(id) {
+function switchSession(id: string) {
   activeId.value = id
 }
 
-function deleteSession(id) {
+function deleteSession(id: string) {
   ElMessageBox.confirm('确定删除这个会话吗？', '提示', {
     confirmButtonText: '删除',
     cancelButtonText: '取消',
@@ -219,7 +279,7 @@ function getActiveSession() {
   return sessions.value.find((s) => s.id === activeId.value)
 }
 
-function updateTitle(text) {
+function updateTitle(text: string) {
   const s = getActiveSession()
   if (s && s.title === '新会话') {
     s.title = text.slice(0, 20)
@@ -227,36 +287,72 @@ function updateTitle(text) {
   }
 }
 
-function formatArgs(args) {
+// 工具名 → 中文展示名（界面不暴露英文函数名）
+const TOOL_LABELS: Record<string, string> = {
+  get_current_time: '查询时间',
+  get_weather: '查询天气',
+  calculate: '数学计算',
+  query_stock: '股票行情',
+  search_music: '搜索音乐',
+  query_weapon: '武器资料',
+  list_weapons: '武器列表',
+  generate_image: '生成图片',
+  web_search: '网页搜索',
+  github_trending: 'GitHub 热榜',
+}
+
+function friendlyToolName(name: string): string {
+  return TOOL_LABELS[name] || name
+}
+
+// 参数名 → 中文标签（界面不暴露原始 JSON）
+const ARG_LABELS: Record<string, string> = {
+  city: '城市',
+  keyword: '关键词',
+  query: '搜索',
+  prompt: '画面',
+  name: '名称',
+  expression: '算式',
+  size: '尺寸',
+  category: '分类',
+  code: '代码',
+  id: '编号',
+  page: '页码',
+  pageSize: '每页',
+  limit: '数量',
+}
+
+// 把工具参数格式化成「标签：值 · 标签：值」，不显示 JSON
+function formatArgs(args: unknown): string {
   try {
-    return JSON.stringify(args)
+    const entries = Object.entries((args || {}) as Record<string, unknown>)
+    if (!entries.length) return ''
+    return entries
+      .map(([k, v]) => `${ARG_LABELS[k] || k}：${String(v)}`)
+      .join(' · ')
+      .slice(0, 60)
   } catch {
     return ''
   }
 }
 
-// 把回复文本拆成「文字 + 图片」片段，图片 URL 渲染成可预览的图片
-// 兼容：直接图片链接(.png/.jpg...) + 后端代理链接(/api/image/view、/api/image/file)
+// 图片 URL 统一转成 markdown 图片语法，交给 markdown-it 渲染
 const IMAGE_URL_RE = /https?:\/\/[^\s"'）)】]*\/api\/image\/(?:view|file)\?[^\s"'）)】]+|https?:\/\/[^\s"'）)】]+\.(?:png|jpe?g|webp|gif)(\?[^\s"'）)】]*)?/gi
 
-function parseContent(content) {
-  const parts = []
-  let last = 0
-  for (const m of content.matchAll(IMAGE_URL_RE)) {
-    if (m.index > last) parts.push({ type: 'text', value: content.slice(last, m.index) })
-    parts.push({ type: 'image', value: m[0] })
-    last = m.index + m[0].length
-  }
-  if (last < content.length) parts.push({ type: 'text', value: content.slice(last) })
-  return parts
+// markdown-it 实例：不放开 html 注入，链接自动识别，换行转 <br>
+const md = new MarkdownIt({ html: false, linkify: true, breaks: true })
+
+function renderMarkdown(content: string): string {
+  const withImages = content.replace(IMAGE_URL_RE, (url) => `![](${url})`)
+  return md.render(withImages)
 }
 
-function toggleStep(msgIdx, stepIdx) {
+function toggleStep(msgIdx: number, stepIdx: number) {
   const key = activeId.value + '-' + msgIdx + '-' + stepIdx
   openSteps[key] = !openSteps[key]
 }
 
-function handleKeydown(e) {
+function handleKeydown(e: KeyboardEvent) {
   if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) {
     e.preventDefault()
     send()
@@ -268,7 +364,7 @@ async function scrollToBottom() {
   if (messageBox.value) messageBox.value.scrollTop = messageBox.value.scrollHeight
 }
 
-async function send(presetText) {
+async function send(presetText?: string) {
   const text = (presetText ?? input.value).trim()
   if (!text || loading.value) return
 
@@ -278,7 +374,7 @@ async function send(presetText) {
   input.value = ''
   updateTitle(text)
   session.messages.push({ role: 'user', content: text })
-  session.messages.push({ role: 'assistant', content: '', loading: true })
+  session.messages.push({ role: 'assistant', content: '', loading: true, steps: [] })
   loading.value = true
   scrollToBottom()
 
@@ -287,22 +383,39 @@ async function send(presetText) {
     .map((m) => ({ role: m.role, content: m.content }))
     .slice(-20)
 
+  const placeholder = session.messages[session.messages.length - 1]
+  const msgIdx = session.messages.length - 1
+
   try {
-    const res = await chatApi.send(payload)
-    const placeholder = session.messages[session.messages.length - 1]
-    placeholder.loading = false
-    placeholder.content = res.reply
-    placeholder.steps = res.steps || []
-    const msgIdx = session.messages.length - 1
-    res.steps?.forEach((_, si) => {
-      openSteps[activeId.value + '-' + msgIdx + '-' + si] = true
+    await chatSendStream(payload, {
+      // 文本增量：实时追加，打字效果
+      onToken: (token) => {
+        placeholder.content += token
+        scrollToBottom()
+      },
+      // 工具调用完成：push 步骤卡片（默认收起，点击可展开查看原始结果）
+      onStep: (step) => {
+        placeholder.steps = placeholder.steps || []
+        placeholder.steps.push(step)
+        scrollToBottom()
+      },
+      onDone: (reply) => {
+        placeholder.loading = false
+        placeholder.content = reply
+      },
+      onError: (error) => {
+        placeholder.loading = false
+        placeholder.error = true
+        placeholder.content = `请求失败：${error}`
+        ElMessage.error(error)
+      },
     })
   } catch (err) {
-    const placeholder = session.messages[session.messages.length - 1]
+    const message = err instanceof Error ? err.message : String(err)
     placeholder.loading = false
     placeholder.error = true
-    placeholder.content = `请求失败：${err.message}`
-    ElMessage.error(err.message)
+    placeholder.content = `请求失败：${message}`
+    ElMessage.error(message)
   } finally {
     loading.value = false
     saveSessions()
@@ -363,8 +476,7 @@ watch(activeId, () => {
 }
 
 .session-item.active {
-  background: linear-gradient(135deg, #ecf5ff 0%, #e6f0ff 100%);
-  border-color: #d4e6ff;
+  background: var(--brand-soft-bg);
 }
 
 .session-item.active::before {
@@ -375,7 +487,7 @@ watch(activeId, () => {
   transform: translateY(-50%);
   width: 3px;
   height: 20px;
-  background: linear-gradient(180deg, #409eff, #337ecc);
+  background: linear-gradient(180deg, var(--brand-primary), var(--brand-primary-deep));
   border-radius: 0 3px 3px 0;
 }
 
@@ -386,7 +498,7 @@ watch(activeId, () => {
 }
 
 .session-item.active .session-icon {
-  color: #409eff;
+  color: var(--brand-primary);
 }
 
 .session-title {
@@ -424,6 +536,26 @@ watch(activeId, () => {
   padding: 48px 16px;
 }
 
+/* 移动端会话切换栏（默认隐藏） */
+.mobile-session-bar {
+  display: none;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 16px;
+  background: #fff;
+  border-bottom: 1px solid #f0f2f5;
+  font-size: 14px;
+  color: #303133;
+  cursor: pointer;
+}
+
+.mobile-session-title {
+  flex: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 /* ============ 右侧对话区 ============ */
 .chat-main {
   flex: 1;
@@ -443,6 +575,19 @@ watch(activeId, () => {
   display: flex;
   gap: 12px;
   margin-bottom: 22px;
+  animation: msg-in 0.32s ease both;
+}
+
+/* 消息入场：上浮淡入 */
+@keyframes msg-in {
+  from {
+    opacity: 0;
+    transform: translateY(10px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
 }
 
 .msg-row.is-user {
@@ -461,15 +606,20 @@ watch(activeId, () => {
   font-size: 13px;
   font-weight: 600;
   color: #fff;
+  transition: transform 0.2s ease;
+}
+
+.msg-row:hover .avatar {
+  transform: scale(1.05);
 }
 
 .avatar-user {
-  background: linear-gradient(135deg, #409eff 0%, #337ecc 100%);
-  box-shadow: 0 2px 8px rgba(64, 158, 255, 0.35);
+  background: linear-gradient(135deg, var(--brand-primary) 0%, var(--brand-primary-deep) 100%);
+  box-shadow: 0 2px 8px rgba(99, 102, 241, 0.35);
 }
 
 .avatar-ai {
-  background: linear-gradient(135deg, #7c5cff 0%, #5b3fd6 100%);
+  background: linear-gradient(135deg, #7c5cff 0%, var(--brand-primary-deep) 100%);
   box-shadow: 0 2px 8px rgba(124, 92, 255, 0.35);
 }
 
@@ -490,7 +640,102 @@ watch(activeId, () => {
   font-size: 14px;
   line-height: 1.75;
   word-break: break-word;
+}
+
+/* 流式进行中的纯文本展示 */
+.plain-text {
   white-space: pre-wrap;
+}
+
+/* ============ Markdown 渲染样式 ============ */
+.markdown-body :deep(p) {
+  margin: 0 0 8px;
+}
+.markdown-body :deep(p:last-child) {
+  margin-bottom: 0;
+}
+.markdown-body :deep(pre) {
+  position: relative;
+  background: #1e2130;
+  color: #e6e8f0;
+  padding: 34px 14px 12px;
+  border-radius: 8px;
+  overflow-x: auto;
+  font-size: 13px;
+  line-height: 1.6;
+  margin: 8px 0;
+}
+
+/* Mac 风格窗口圆点 */
+.markdown-body :deep(pre)::before {
+  content: '';
+  position: absolute;
+  top: 12px;
+  left: 14px;
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  background: #ff5f57;
+  box-shadow: 16px 0 #febc2e, 32px 0 #28c840;
+}
+.markdown-body :deep(code) {
+  font-family: 'JetBrains Mono', Consolas, Monaco, monospace;
+}
+.markdown-body :deep(:not(pre) > code) {
+  background: #f0f2f8;
+  color: var(--brand-primary-deep);
+  padding: 2px 6px;
+  border-radius: 4px;
+  font-size: 13px;
+}
+.markdown-body :deep(ul),
+.markdown-body :deep(ol) {
+  padding-left: 20px;
+  margin: 6px 0;
+}
+.markdown-body :deep(li) {
+  margin: 3px 0;
+}
+.markdown-body :deep(table) {
+  border-collapse: collapse;
+  margin: 8px 0;
+  font-size: 13px;
+}
+.markdown-body :deep(th),
+.markdown-body :deep(td) {
+  border: 1px solid #e4e7ed;
+  padding: 6px 12px;
+}
+.markdown-body :deep(th) {
+  background: #f5f7fa;
+  font-weight: 600;
+}
+.markdown-body :deep(blockquote) {
+  border-left: 3px solid var(--brand-primary);
+  padding: 2px 12px;
+  margin: 8px 0;
+  color: #909399;
+}
+.markdown-body :deep(h1),
+.markdown-body :deep(h2),
+.markdown-body :deep(h3),
+.markdown-body :deep(h4) {
+  margin: 12px 0 6px;
+  line-height: 1.4;
+}
+.markdown-body :deep(img) {
+  max-width: 320px;
+  border-radius: 10px;
+  margin: 6px 0;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.1);
+  display: block;
+}
+.markdown-body :deep(a) {
+  color: var(--brand-primary);
+  text-decoration: none;
+}
+.markdown-body :deep(a:hover) {
+  text-decoration: underline;
 }
 
 .bubble-assistant {
@@ -502,10 +747,10 @@ watch(activeId, () => {
 }
 
 .bubble-user {
-  background: linear-gradient(135deg, #409eff 0%, #337ecc 100%);
+  background: linear-gradient(135deg, var(--brand-primary) 0%, var(--brand-primary-deep) 100%);
   color: #fff;
   border-top-right-radius: 4px;
-  box-shadow: 0 2px 10px rgba(64, 158, 255, 0.3);
+  box-shadow: 0 2px 10px rgba(99, 102, 241, 0.3);
 }
 
 .bubble-error {
@@ -526,6 +771,7 @@ watch(activeId, () => {
 
 .step-card {
   border: 1px solid #e8ebf0;
+  border-left: 3px solid var(--brand-primary);
   border-radius: 10px;
   background: #fff;
   overflow: hidden;
@@ -551,9 +797,17 @@ watch(activeId, () => {
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  color: #5b3fd6;
+  color: var(--brand-primary-deep);
   font-weight: 600;
   white-space: nowrap;
+}
+
+/* 工具图标小徽章 */
+.step-title :deep(.el-icon) {
+  background: var(--brand-soft-bg);
+  border-radius: 6px;
+  padding: 3px;
+  font-size: 13px;
 }
 
 .step-args {
@@ -600,7 +854,8 @@ watch(activeId, () => {
   width: 8px;
   height: 8px;
   border-radius: 50%;
-  background: #c0c4cc;
+  background: var(--brand-primary);
+  opacity: 0.75;
   animation: blink 1.4s infinite ease-in-out;
 }
 
@@ -653,14 +908,14 @@ watch(activeId, () => {
   left: 0;
   right: 0;
   height: 3px;
-  background: linear-gradient(90deg, #409eff, #7c5cff);
+  background: linear-gradient(90deg, var(--brand-primary), #7c5cff);
   opacity: 0;
   transition: opacity 0.25s;
 }
 
 .cap-card:hover {
   border-color: #c7d8ff;
-  box-shadow: 0 8px 24px rgba(64, 158, 255, 0.12);
+  box-shadow: 0 8px 24px rgba(99, 102, 241, 0.12);
   transform: translateY(-3px);
 }
 
@@ -678,6 +933,11 @@ watch(activeId, () => {
   font-size: 22px;
   margin-bottom: 12px;
   background: linear-gradient(135deg, #f0f5ff 0%, #eef0ff 100%);
+  transition: transform 0.25s ease;
+}
+
+.cap-card:hover .cap-icon {
+  transform: scale(1.1) rotate(-4deg);
 }
 
 .cap-name {
@@ -714,8 +974,8 @@ watch(activeId, () => {
 /* Element Plus 用 .focus class 而非 :focus 伪类标识聚焦态 */
 .input-bar :deep(.el-textarea__inner.focus) {
   background: #fff !important;
-  border-color: #409eff !important;
-  box-shadow: 0 0 0 1px #409eff inset, 0 0 0 4px rgba(64, 158, 255, 0.12) !important;
+  border-color: var(--brand-primary) !important;
+  box-shadow: 0 0 0 1px var(--brand-primary) inset, 0 0 0 4px rgba(99, 102, 241, 0.12) !important;
 }
 
 .send-btn {
@@ -741,5 +1001,58 @@ watch(activeId, () => {
 .message-box::-webkit-scrollbar-thumb:hover,
 .session-list::-webkit-scrollbar-thumb:hover {
   background: #c0c4cc;
+}
+
+/* ============ 响应式断点 ============ */
+
+/* 小屏：会话列表抽屉化，气泡加宽，内边距收紧 */
+@media (max-width: 639px) {
+  .session-panel {
+    display: none;
+  }
+  .mobile-session-bar {
+    display: flex;
+  }
+  .chat-layout {
+    height: calc(100vh - 80px);
+    border-radius: 12px;
+  }
+  .message-box {
+    padding: 16px 14px 12px;
+  }
+  .bubble-wrap {
+    max-width: 88%;
+  }
+  .input-bar {
+    padding: 10px 14px 12px;
+  }
+  .cap-grid {
+    grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
+    gap: 10px;
+  }
+  .cap-card {
+    padding: 14px;
+  }
+  .avatar {
+    width: 32px;
+    height: 32px;
+    font-size: 12px;
+  }
+}
+
+/* 中屏：会话列表收窄 */
+@media (min-width: 640px) and (max-width: 900px) {
+  .session-panel {
+    width: 200px;
+  }
+  .bubble-wrap {
+    max-width: 84%;
+  }
+  .message-box {
+    padding: 20px 18px 16px;
+  }
+  .input-bar {
+    padding: 12px 18px 16px;
+  }
 }
 </style>

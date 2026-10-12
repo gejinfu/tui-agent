@@ -4,15 +4,21 @@
  * name1:command1 arg1 arg2;name2:command2 arg1
  * 示例：github:npx -y @modelcontextprotocol/server-github
  */
-import { MCPClient } from "./client.mjs";
+import { MCPClient } from "./client";
+import type { Tool } from "../../types";
 
-const mcpClients = new Map();
+interface MCPServerConfig {
+  name: string;
+  command: string;
+  args: string[];
+}
+
+const mcpClients = new Map<string, MCPClient>();
 
 /**
  * 解析 MCP_SERVERS 环境变量
- * @returns {Array<{name:string, command:string, args:string[]}>}
  */
-function parseMCPServers() {
+function parseMCPServers(): MCPServerConfig[] {
   const raw = process.env.MCP_SERVERS || "";
   if (!raw.trim()) return [];
 
@@ -30,18 +36,17 @@ function parseMCPServers() {
       const args = parts.slice(1);
       return { name, command, args };
     })
-    .filter(Boolean);
+    .filter((c): c is MCPServerConfig => c !== null);
 }
 
 /**
  * 启动所有配置的 MCP Server 并获取工具
- * @returns {Promise<Array>} MCP 工具列表（可直接用于 tools 数组）
  */
-export async function loadMCPTools() {
+export async function loadMCPTools(): Promise<Tool[]> {
   const configs = parseMCPServers();
   if (!configs.length) return [];
 
-  const allTools = [];
+  const allTools: Tool[] = [];
 
   for (const cfg of configs) {
     try {
@@ -52,7 +57,9 @@ export async function loadMCPTools() {
       allTools.push(...tools);
       console.log(`[MCP] ${cfg.name} 已加载 ${tools.length} 个工具`);
     } catch (err) {
-      console.error(`[MCP] ${cfg.name} 加载失败: ${err.message}`);
+      console.error(
+        `[MCP] ${cfg.name} 加载失败: ${err instanceof Error ? err.message : String(err)}`
+      );
     }
   }
 
@@ -62,14 +69,14 @@ export async function loadMCPTools() {
 /**
  * 获取所有 MCP 客户端（用于关闭）
  */
-export function getMCPClients() {
+export function getMCPClients(): MCPClient[] {
   return Array.from(mcpClients.values());
 }
 
 /**
  * 关闭所有 MCP 连接
  */
-export async function closeAllMCP() {
+export async function closeAllMCP(): Promise<void> {
   for (const client of mcpClients.values()) {
     await client.close();
   }

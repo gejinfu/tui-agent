@@ -4,11 +4,17 @@
   "private": true,
   "description": "基于 OpenAI SDK + 百炼的简易 TUI Agent",
   "scripts": {
-    "start": "node src/index.mjs",
-    "server": "node src/server/api.mjs"
+    "start": "tsx src/index.ts",
+    "server": "tsx src/server/api.ts",
+    "typecheck": "tsc"
   },
   "dependencies": {
     "dotenv": "^16.4.5",
     "openai": "^4.47.1"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.5",
+    "tsx": "^4.23.15",
+    "typescript": "^7.0.2"
   }
 }
