@@ -79,6 +79,24 @@
           </div>
 
           <div class="bubble-wrap">
+            <!-- Plan 模式：执行计划卡片 -->
+            <div v-if="msg.plan && msg.plan.length" class="plan-card">
+              <div class="plan-title">执行计划</div>
+              <div
+                v-for="(p, pi) in msg.plan"
+                :key="pi"
+                class="plan-item"
+                :class="p.status"
+              >
+                <span class="plan-status">
+                  <el-icon v-if="p.status === 'running'" class="is-loading"><Loading /></el-icon>
+                  <el-icon v-else-if="p.status === 'done'" class="plan-done-icon"><CircleCheck /></el-icon>
+                  <span v-else class="plan-num">{{ pi + 1 }}</span>
+                </span>
+                <span class="plan-text">{{ p.title }}</span>
+              </div>
+            </div>
+
             <!-- 工具调用轨迹 -->
             <div v-if="msg.steps && msg.steps.length" class="steps">
               <div v-for="(step, si) in msg.steps" :key="si" class="step-card">
@@ -139,6 +157,11 @@
       </div>
 
       <div class="input-bar chat-input">
+        <el-tooltip content="计划模式：先拆解任务再逐步执行（适合复杂任务）" placement="top">
+          <div class="plan-toggle" :class="{ active: planMode }" @click="planMode = !planMode">
+            计划
+          </div>
+        </el-tooltip>
         <el-input
           v-model="input"
           type="textarea"
@@ -148,6 +171,21 @@
           :disabled="loading"
           @keydown="handleKeydown"
         />
+        <el-tooltip
+          :content="recognizing ? '正在识别语音…' : recording ? '正在录音，点击完成' : '按住说话，松开识别'"
+          placement="top"
+        >
+          <el-button
+            circle
+            class="mic-btn"
+            :class="{ recording }"
+            :disabled="loading || recognizing"
+            @click="toggleVoice"
+          >
+            <el-icon v-if="!recognizing"><Microphone /></el-icon>
+            <el-icon v-else class="is-loading"><Loading /></el-icon>
+          </el-button>
+        </el-tooltip>
         <el-button
           type="primary"
           :icon="Promotion"
@@ -164,9 +202,9 @@
 <script setup lang="ts">
 import { ref, reactive, computed, nextTick, watch } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
-import { Promotion, Plus, Close, Tools, ArrowDown, ChatDotRound } from '@element-plus/icons-vue'
+import { Promotion, Plus, Close, Tools, ArrowDown, ChatDotRound, Microphone, Loading, CircleCheck } from '@element-plus/icons-vue'
 import MarkdownIt from 'markdown-it'
-import { chatSendStream, type ChatMessage } from '../api'
+import { chatSendStream, chatPlanStream, asrApi, type ChatMessage } from '../api'
 
 const STORAGE_KEY = 'tui-agent-sessions'
 
@@ -183,6 +221,14 @@ interface UiMessage extends ChatMessage {
   loading?: boolean
   error?: boolean
   steps?: AgentStep[]
+  /** Plan 模式的执行计划 */
+  plan?: PlanItem[]
+}
+
+/** 计划步骤 */
+interface PlanItem {
+  title: string
+  status: 'pending' | 'running' | 'done'
 }
 
 /** 会话结构 */
@@ -218,6 +264,7 @@ const isFresh = computed(() => currentMessages.value.length <= 1)
 
 const input = ref('')
 const loading = ref(false)
+const planMode = ref(false)
 const messageBox = ref<HTMLElement | null>(null)
 const openSteps = reactive<Record<string, boolean>>({})
 const sessionDrawer = ref(false)
@@ -299,10 +346,17 @@ const TOOL_LABELS: Record<string, string> = {
   generate_image: '生成图片',
   web_search: '网页搜索',
   github_trending: 'GitHub 热榜',
+  query_document: '检索文档',
 }
 
 function friendlyToolName(name: string): string {
-  return TOOL_LABELS[name] || name
+  if (TOOL_LABELS[name]) return TOOL_LABELS[name]
+  // MCP 外部工具：mcp_{server}_{tool} → 「MCP · server」
+  if (name.startsWith('mcp_')) {
+    const server = name.split('_')[1]
+    return server ? `MCP · ${server}` : 'MCP 工具'
+  }
+  return name
 }
 
 // 参数名 → 中文标签（界面不暴露原始 JSON）
@@ -359,6 +413,113 @@ function handleKeydown(e: KeyboardEvent) {
   }
 }
 
+// ============ 语音输入（录音 WAV → 后端百炼 Paraformer，任何浏览器可用） ============
+const recording = ref(false)
+const recognizing = ref(false)
+let wavRecorder: { stop: () => Promise<Blob> } | null = null
+// 开始录音时输入框已有内容，识别结果追加在其后
+let voiceBase = ''
+
+/** WAV 编码：16bit PCM 单声道 */
+function encodeWav(samples: Int16Array, sampleRate: number): ArrayBuffer {
+  const buffer = new ArrayBuffer(44 + samples.length * 2)
+  const view = new DataView(buffer)
+  const writeStr = (o: number, s: string) => {
+    for (let i = 0; i < s.length; i++) view.setUint8(o + i, s.charCodeAt(i))
+  }
+  writeStr(0, 'RIFF')
+  view.setUint32(4, 36 + samples.length * 2, true)
+  writeStr(8, 'WAVE')
+  writeStr(12, 'fmt ')
+  view.setUint32(16, 16, true)
+  view.setUint16(20, 1, true) // PCM
+  view.setUint16(22, 1, true) // 单声道
+  view.setUint32(24, sampleRate, true)
+  view.setUint32(28, sampleRate * 2, true) // 字节率
+  view.setUint16(32, 2, true) // 块对齐
+  view.setUint16(34, 16, true) // 位深
+  writeStr(36, 'data')
+  view.setUint32(40, samples.length * 2, true)
+  new Int16Array(buffer, 44).set(samples)
+  return buffer
+}
+
+/** 开始采集麦克风 PCM，返回 stop() 停止并生成 WAV Blob */
+async function createWavRecorder(): Promise<{ stop: () => Promise<Blob> }> {
+  const stream = await navigator.mediaDevices.getUserMedia({
+    audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true },
+  })
+  // 请求 16kHz：浏览器自动重采样，匹配后端 paraformer 模型要求并减小传输体积
+  const ctx = new AudioContext({ sampleRate: 16000 })
+  const source = ctx.createMediaStreamSource(stream)
+  // ScriptProcessor 虽已标记过时，但兼容性最好（全浏览器支持）
+  const processor = ctx.createScriptProcessor(4096, 1, 1)
+  const chunks: Float32Array[] = []
+  processor.onaudioprocess = (e) => {
+    chunks.push(new Float32Array(e.inputBuffer.getChannelData(0)))
+  }
+  source.connect(processor)
+  // Chrome 需连到 destination 才会触发 onaudioprocess，经静音 Gain 避免回声
+  const mute = ctx.createGain()
+  mute.gain.value = 0
+  processor.connect(mute)
+  mute.connect(ctx.destination)
+
+  return {
+    stop: () =>
+      new Promise((resolve) => {
+        processor.disconnect()
+        source.disconnect()
+        stream.getTracks().forEach((t) => t.stop())
+        const sampleRate = ctx.sampleRate
+        ctx.close()
+
+        const length = chunks.reduce((n, c) => n + c.length, 0)
+        const pcm = new Int16Array(length)
+        let offset = 0
+        for (const c of chunks) {
+          for (let i = 0; i < c.length; i++) {
+            const s = Math.max(-1, Math.min(1, c[i]))
+            pcm[offset++] = s < 0 ? s * 0x8000 : s * 0x7fff
+          }
+        }
+        resolve(new Blob([encodeWav(pcm, sampleRate)], { type: 'audio/wav' }))
+      }),
+  }
+}
+
+async function toggleVoice() {
+  // 录音中：停止并识别
+  if (recording.value && wavRecorder) {
+    const blob = await wavRecorder.stop()
+    wavRecorder = null
+    recording.value = false
+    recognizing.value = true
+    try {
+      const text = await asrApi.recognize(blob)
+      if (!text) {
+        ElMessage.warning('没有听清，请靠近麦克风再试一次')
+        return
+      }
+      input.value = ((voiceBase ? voiceBase + ' ' : '') + text).trim()
+    } catch (err) {
+      ElMessage.error(err instanceof Error ? err.message : '语音识别失败，请重试')
+    } finally {
+      recognizing.value = false
+    }
+    return
+  }
+  // 空闲：开始录音
+  try {
+    voiceBase = input.value
+    wavRecorder = await createWavRecorder()
+    recording.value = true
+    ElMessage.success('录音中，说完再点一次麦克风')
+  } catch {
+    ElMessage.error('无法使用麦克风，请检查浏览器权限设置')
+  }
+}
+
 async function scrollToBottom() {
   await nextTick()
   if (messageBox.value) messageBox.value.scrollTop = messageBox.value.scrollHeight
@@ -384,8 +545,57 @@ async function send(presetText?: string) {
     .slice(-20)
 
   const placeholder = session.messages[session.messages.length - 1]
-  const msgIdx = session.messages.length - 1
 
+  // ============ Plan 模式：先出计划再逐步执行 ============
+  if (planMode.value) {
+    try {
+      await chatPlanStream(payload, {
+        onPlan: (steps) => {
+          placeholder.plan = steps.map((title) => ({ title, status: 'pending' as const }))
+          scrollToBottom()
+        },
+        onStepStart: (i) => {
+          if (placeholder.plan?.[i]) placeholder.plan[i].status = 'running'
+          if (placeholder.content) placeholder.content += '\n\n'
+          scrollToBottom()
+        },
+        onToken: (_i, token) => {
+          placeholder.content += token
+          scrollToBottom()
+        },
+        onTool: (_i, step) => {
+          placeholder.steps = placeholder.steps || []
+          placeholder.steps.push(step as AgentStep)
+        },
+        onStepDone: (i) => {
+          if (placeholder.plan?.[i]) placeholder.plan[i].status = 'done'
+          scrollToBottom()
+        },
+        onDone: () => {
+          placeholder.loading = false
+        },
+        onError: (error) => {
+          placeholder.loading = false
+          placeholder.error = true
+          placeholder.content = placeholder.content || `请求失败：${error}`
+          ElMessage.error(error)
+        },
+      })
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err)
+      placeholder.loading = false
+      placeholder.error = true
+      placeholder.content = `请求失败：${message}`
+      ElMessage.error(message)
+    } finally {
+      loading.value = false
+      saveSessions()
+      scrollToBottom()
+    }
+    return
+  }
+
+  // ============ 普通模式：流式对话 ============
   try {
     await chatSendStream(payload, {
       // 文本增量：实时追加，打字效果
@@ -978,10 +1188,132 @@ watch(activeId, () => {
   box-shadow: 0 0 0 1px var(--brand-primary) inset, 0 0 0 4px rgba(99, 102, 241, 0.12) !important;
 }
 
+.mic-btn {
+  flex-shrink: 0;
+  height: 44px !important;
+  width: 44px !important;
+  font-size: 18px;
+  color: #606266;
+  border: 1px solid #dcdfe6;
+  background: #fff;
+  transition: all 0.25s;
+}
+
+.mic-btn:hover:not(:disabled) {
+  color: var(--brand-primary);
+  border-color: var(--brand-primary);
+}
+
+/* 录音中：红底 + 脉冲扩散环 */
+.mic-btn.recording {
+  color: #fff;
+  background: #f56c6c;
+  border-color: #f56c6c;
+  animation: mic-pulse 1.2s ease-out infinite;
+}
+
+@keyframes mic-pulse {
+  0% { box-shadow: 0 0 0 0 rgba(245, 108, 108, 0.45); }
+  70% { box-shadow: 0 0 0 12px rgba(245, 108, 108, 0); }
+  100% { box-shadow: 0 0 0 0 rgba(245, 108, 108, 0); }
+}
+
 .send-btn {
   flex-shrink: 0;
   height: 44px !important;
   width: 44px !important;
+}
+
+/* ============ Plan 模式 ============ */
+.plan-toggle {
+  flex-shrink: 0;
+  font-size: 12px;
+  font-weight: 600;
+  color: #909399;
+  border: 1px solid #dcdfe6;
+  border-radius: 999px;
+  padding: 6px 12px;
+  cursor: pointer;
+  user-select: none;
+  transition: all 0.25s;
+}
+
+.plan-toggle:hover {
+  color: var(--brand-primary);
+  border-color: var(--brand-primary);
+}
+
+.plan-toggle.active {
+  color: #fff;
+  background: var(--brand-gradient);
+  border-color: transparent;
+  box-shadow: 0 2px 8px rgba(99, 102, 241, 0.35);
+}
+
+.plan-card {
+  background: var(--brand-soft-bg);
+  border: 1px solid rgba(99, 102, 241, 0.18);
+  border-radius: 12px;
+  padding: 12px 14px;
+  margin-bottom: 10px;
+}
+
+.plan-title {
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--brand-primary-deep);
+  margin-bottom: 8px;
+  letter-spacing: 0.5px;
+}
+
+.plan-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+  color: #909399;
+  padding: 4px 0;
+  transition: color 0.25s;
+}
+
+.plan-item.running {
+  color: #303133;
+  font-weight: 600;
+}
+
+.plan-item.done {
+  color: #67c23a;
+}
+
+.plan-status {
+  width: 18px;
+  height: 18px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.plan-num {
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  background: #e4e7ed;
+  color: #909399;
+  font-size: 11px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.plan-item.running .plan-num {
+  background: var(--brand-primary);
+  color: #fff;
+}
+
+.plan-done-icon {
+  color: #67c23a;
+  font-size: 16px;
 }
 
 /* 滚动条美化 */

@@ -5,6 +5,7 @@ import ImageView from '../views/ImageView.vue'
 import StockView from '../views/StockView.vue'
 import WeaponView from '../views/WeaponView.vue'
 import MusicView from '../views/MusicView.vue'
+import RagView from '../views/RagView.vue'
 
 const routes = [
   {
@@ -23,6 +24,12 @@ const routes = [
         name: 'Image',
         component: ImageView,
         meta: { title: 'AI 生图', icon: 'Picture' },
+      },
+      {
+        path: 'rag',
+        name: 'Rag',
+        component: RagView,
+        meta: { title: '文档问答', icon: 'Collection' },
       },
       {
         path: 'stock',

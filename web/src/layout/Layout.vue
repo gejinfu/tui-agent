@@ -23,6 +23,10 @@
           <el-icon><Picture /></el-icon>
           <span>AI 生图</span>
         </el-menu-item>
+        <el-menu-item index="/rag">
+          <el-icon><Collection /></el-icon>
+          <span>文档问答</span>
+        </el-menu-item>
 
         <el-sub-menu index="data">
           <template #title>
@@ -74,6 +78,10 @@
           <el-icon><Picture /></el-icon>
           <span>AI 生图</span>
         </el-menu-item>
+        <el-menu-item index="/rag">
+          <el-icon><Collection /></el-icon>
+          <span>文档问答</span>
+        </el-menu-item>
         <el-sub-menu index="data">
           <template #title>
             <el-icon><DataAnalysis /></el-icon>
@@ -120,7 +128,7 @@
 <script setup lang="ts">
 import { computed, ref, onMounted, onBeforeUnmount } from 'vue'
 import { useRoute } from 'vue-router'
-import { ChatDotRound, Picture, TrendCharts, Aim, Headset, DataAnalysis, Expand } from '@element-plus/icons-vue'
+import { ChatDotRound, Picture, TrendCharts, Aim, Headset, DataAnalysis, Expand, Collection } from '@element-plus/icons-vue'
 
 const route = useRoute()
 const activeMenu = computed(() => route.path)
@@ -130,6 +138,7 @@ const currentTitle = computed(() => route.meta?.title || 'TUI Agent')
 const SUB_TITLE: Record<string, string> = {
   '/chat': '与 Agent 多轮对话，自动调用工具完成任务',
   '/image': '输入文字描述，AI 生成图片',
+  '/rag': '上传文档，基于内容智能问答',
   '/stock': 'A 股实时行情查询',
   '/weapon': '和平精英武器资料库',
   '/music': '网易云音乐搜索',

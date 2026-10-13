@@ -57,6 +57,8 @@ export class MCPClient extends EventEmitter {
         this.process = spawn(this.command, this.args, {
           env: this.env,
           stdio: ["pipe", "pipe", "pipe"],
+          // Windows 下 npx 等命令是 .cmd 脚本，需要 shell 才能拉起
+          shell: process.platform === "win32",
         });
 
         let buffer = "";
@@ -128,13 +130,13 @@ export class MCPClient extends EventEmitter {
 
       this.process.stdin.write(JSON.stringify(request) + "\n");
 
-      // 10 秒超时
+      // 60 秒超时（首次经 npx 拉取 MCP Server 包可能较慢）
       setTimeout(() => {
         if (this.pendingRequests.has(id)) {
           this.pendingRequests.delete(id);
           reject(new Error(`MCP 请求超时: ${method}`));
         }
-      }, 10000);
+      }, 60000);
     });
   }
 
@@ -165,8 +167,9 @@ export class MCPClient extends EventEmitter {
       tools?: { name: string; description?: string; inputSchema?: Tool["parameters"] }[];
     };
     this.tools = (result.tools || []).map((t) => ({
-      name: `${this.name}_${t.name}`,
-      description: `[${this.name}] ${t.description || t.name}`,
+      // mcp_ 前缀：防止与本地工具重名，前端凭此前缀展示「MCP」标识
+      name: `mcp_${this.name}_${t.name}`,
+      description: `[MCP:${this.name}] ${t.description || t.name}`,
       parameters: t.inputSchema || { type: "object" as const, properties: {} },
       execute: async (args: Record<string, unknown>) => this.callTool(t.name, args),
       _mcpToolName: t.name,

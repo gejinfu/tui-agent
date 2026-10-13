@@ -25,7 +25,10 @@ import {
   saveImageRaw,
 } from "../tools/index";
 import { WEAPONS, findWeapon } from "../weapons-data";
-import { runAgent, optimizeImagePrompt } from "../agent";
+import { runAgent, optimizeImagePrompt, createPlan } from "../agent";
+import { recognizeWav, readRawBody } from "../server/asr";
+import { closeAllMCP } from "../tools/index";
+import { addDocument, listDocuments, deleteDocument } from "../rag/store";
 import type { ChatMessage } from "../types";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -34,6 +37,10 @@ const DOWNLOAD_DIR = path.resolve(__dirname, "../../downloads");
 const PORT = Number(process.env.API_PORT) || 3001;
 // 对话请求体上限（1MB，足够承载多轮文本历史）
 const MAX_BODY_SIZE = 1024 * 1024;
+// API 鉴权：配置 API_TOKEN 后，除图片展示代理外的接口都要求 Bearer Token
+const API_TOKEN = process.env.API_TOKEN || "";
+// <img> 标签无法携带请求头，图片展示/下载代理保持开放（只读代理，风险低）
+const AUTH_EXEMPT_PATHS = new Set(["/api/image/view", "/api/image/file", "/api/image/download"]);
 
 function sendJson(res: http.ServerResponse, statusCode: number, body: unknown): void {
   const json = JSON.stringify(body);
@@ -92,6 +99,14 @@ const server = http.createServer(async (req, res) => {
   const url = new URL(req.url || "/", `http://${req.headers.host}`);
   const { pathname } = url;
   const query = Object.fromEntries(url.searchParams);
+
+  // 鉴权检查：配置了 API_TOKEN 才启用
+  if (API_TOKEN && pathname.startsWith("/api/") && !AUTH_EXEMPT_PATHS.has(pathname)) {
+    const auth = req.headers.authorization || "";
+    if (auth !== `Bearer ${API_TOKEN}`) {
+      return sendJson(res, 401, { ok: false, error: "未授权：缺少或错误的 API Token" });
+    }
+  }
 
   try {
     if (pathname === "/api/stock") {
@@ -168,6 +183,90 @@ const server = http.createServer(async (req, res) => {
       }
       res.end();
       return;
+    }
+
+    // Plan 模式：先生成计划，再逐步执行，全程 SSE 推送
+    if (pathname === "/api/plan/stream" && req.method === "POST") {
+      const body = await readJsonBody(req);
+      const history: ChatMessage[] = Array.isArray(body.messages)
+        ? (body.messages as ChatMessage[])
+        : [];
+      const goal = [...history].reverse().find((m) => m.role === "user")?.content || "";
+
+      res.writeHead(200, {
+        "Content-Type": "text/event-stream; charset=utf-8",
+        "Cache-Control": "no-cache",
+        Connection: "keep-alive",
+        "Access-Control-Allow-Origin": "*",
+      });
+      const sendEvent = (data: unknown) => {
+        res.write(`data: ${JSON.stringify(data)}\n\n`);
+      };
+
+      try {
+        const planSteps = await createPlan(goal);
+        if (!planSteps.length) throw new Error("计划生成失败，请换个描述试试");
+        sendEvent({ type: "plan", steps: planSteps });
+
+        // 逐步执行：每步独立跑一轮 Agent，上下文带着此前步骤的结论
+        const execHistory: ChatMessage[] = [...history];
+        let finalReply = "";
+        for (let i = 0; i < planSteps.length; i++) {
+          sendEvent({ type: "step_start", index: i });
+          const stepMsg: ChatMessage = {
+            role: "user",
+            content: `执行计划第 ${i + 1} 步：${planSteps[i]}\n（只需完成这一步，简洁输出本步结果）`,
+          };
+          const { reply } = await runAgent({
+            history: [...execHistory, stepMsg],
+            onToken: (token) => sendEvent({ type: "token", index: i, content: token }),
+            onStep: (step) => sendEvent({ type: "tool", index: i, step }),
+          });
+          execHistory.push(stepMsg, { role: "assistant", content: reply });
+          finalReply = reply;
+          sendEvent({ type: "step_done", index: i, reply });
+        }
+        sendEvent({ type: "done", reply: finalReply });
+      } catch (err) {
+        sendEvent({
+          type: "error",
+          error: err instanceof Error ? err.message : String(err),
+        });
+      }
+      res.end();
+      return;
+    }
+
+    // 语音识别：接收 WAV 二进制，转调百炼 Paraformer
+    if (pathname === "/api/asr" && req.method === "POST") {
+      const audio = await readRawBody(req);
+      const text = await recognizeWav(audio);
+      return sendJson(res, 200, { ok: true, text });
+    }
+
+    // RAG 知识库：上传文档（前端读为纯文本后提交 JSON）
+    if (pathname === "/api/rag/docs" && req.method === "POST") {
+      const body = await readJsonBody(req);
+      try {
+        const doc = await addDocument(String(body.name || ""), String(body.content || ""));
+        return sendJson(res, 200, { ok: true, data: doc });
+      } catch (err) {
+        return sendJson(res, 400, {
+          ok: false,
+          error: err instanceof Error ? err.message : String(err),
+        });
+      }
+    }
+
+    // RAG 知识库：文档列表
+    if (pathname === "/api/rag/docs" && req.method === "GET") {
+      return sendJson(res, 200, { ok: true, data: listDocuments() });
+    }
+
+    // RAG 知识库：删除文档
+    if (pathname === "/api/rag/docs" && req.method === "DELETE") {
+      const ok = deleteDocument(String(query.id || ""));
+      return sendJson(res, ok ? 200 : 404, ok ? { ok: true } : { ok: false, error: "文档不存在" });
     }
 
     if (pathname === "/api/image" && req.method === "POST") {
@@ -288,3 +387,11 @@ const server = http.createServer(async (req, res) => {
 server.listen(PORT, () => {
   console.log(`工具 API 服务已启动: http://localhost:${PORT}`);
 });
+
+// 退出时先关闭 MCP 子进程，避免残留
+async function shutdown() {
+  await closeAllMCP();
+  process.exit(0);
+}
+process.on("SIGINT", shutdown);
+process.on("SIGTERM", shutdown);

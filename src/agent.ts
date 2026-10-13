@@ -7,8 +7,9 @@ dotenv.config(); // 加载环境变量
 
 import OpenAI from "openai"; // 引入 OpenAI 模块
 import type { ChatCompletionMessageParam } from "openai/resources/chat/completions";
-import { toOpenAITools, executeTool } from "./tools/index"; // 引入工具模块
+import { toOpenAITools, executeTool, initMCPTools } from "./tools/index"; // 引入工具模块
 import { getSkillPrompts } from "./skills/takeaway"; // 引入 Skill 提示词
+import { compressHistory } from "./context"; // 上下文压缩器
 import type { ChatMessage, AgentStep } from "./types";
 
 const openai = new OpenAI({
@@ -22,6 +23,7 @@ const BASE_PROMPT = `你是一个有用的助手，可以调用工具来回答�
 当你需要查询时间、天气、股票行情、和平精英武器资料、音乐歌曲、做数学计算、生成图片或联网搜索时，请调用相应的工具。
 查询股票、武器或音乐时，把用户给的名称/代码原样传给工具即可，不要自行编造数据。
 遇到实时资讯、新闻或你不确定的事实，调用 web_search 联网搜索，并根据搜索结果回答。
+用户询问已上传的文档、资料或知识库内容时，调用 query_document 工具检索，基于检索到的片段回答并注明来源文档。
 用户想要图片时，调用 generate_image 工具生成，回复中保留图片地址原文。
 用中文回答，保持简洁友好。`;
 
@@ -40,6 +42,8 @@ export interface RunAgentOptions {
   onStep?: (step: AgentStep) => void;
   /** 文本增量回调（流式输出时每个 token 触发，用于 SSE 推送） */
   onToken?: (token: string) => void;
+  /** 历史过长被压缩时的回调（TUI 打印提示） */
+  onCompress?: (info: { originalCount: number; keptCount: number }) => void;
 }
 
 export interface RunAgentResult {
@@ -54,19 +58,37 @@ export async function runAgent({
   history = [],
   onStep,
   onToken,
+  onCompress,
 }: RunAgentOptions = {}): Promise<RunAgentResult> {
-  // 组装上下文：系统提示 + 经过清洗的历史对话
-  const convo: ChatCompletionMessageParam[] = [
-    { role: "system", content: SYSTEM_PROMPT },
-  ];
-  for (const m of history) {
-    if (
+  // 首次调用时惰性加载 MCP 外部工具（未配置 MCP_SERVERS 时立即返回）
+  await initMCPTools();
+
+  // 清洗历史：只保留 user/assistant 非空文本消息
+  const cleaned: ChatMessage[] = history.filter(
+    (m) =>
       (m.role === "user" || m.role === "assistant") &&
       typeof m.content === "string" &&
       m.content.trim()
-    ) {
-      convo.push({ role: m.role, content: m.content });
-    }
+  );
+
+  // 上下文压缩：超长时早期历史 → 摘要，保留最近几条原文
+  const ctx = await compressHistory(cleaned);
+  if (ctx.compressed) {
+    onCompress?.({ originalCount: ctx.originalCount, keptCount: ctx.recent.length });
+  }
+
+  // 组装上下文：系统提示 + （可选）对话摘要 + 最近历史
+  const convo: ChatCompletionMessageParam[] = [
+    { role: "system", content: SYSTEM_PROMPT },
+  ];
+  if (ctx.summary) {
+    convo.push({
+      role: "system",
+      content: `以下是用户与助手此前对话的摘要，请记住其中的偏好、事实和未完成任务：\n${ctx.summary}`,
+    });
+  }
+  for (const m of ctx.recent) {
+    convo.push({ role: m.role, content: m.content });
   }
 
   const steps: AgentStep[] = [];
@@ -182,4 +204,29 @@ export async function optimizeImagePrompt(text: string): Promise<string> {
     ],
   });
   return completion.choices?.[0]?.message?.content?.trim() || text;
+}
+
+/**
+ * Plan 模式：把复杂目标拆解为 3-6 个可执行步骤
+ */
+export async function createPlan(goal: string): Promise<string[]> {
+  const completion = await openai.chat.completions.create({
+    model: MODEL,
+    temperature: 0.4,
+    messages: [
+      {
+        role: "system",
+        content:
+          "你是任务规划助手。把用户目标拆解为 3-6 个可独立执行的步骤，每步一句话、具体可执行。" +
+          "只输出编号列表（如「1. xxx」），不要任何解释和前后缀。",
+      },
+      { role: "user", content: goal },
+    ],
+  });
+  const text = completion.choices?.[0]?.message?.content || "";
+  return text
+    .split("\n")
+    .map((l) => l.replace(/^\s*(?:\d+[.、)]|[-*•])\s*/, "").trim())
+    .filter(Boolean)
+    .slice(0, 6);
 }

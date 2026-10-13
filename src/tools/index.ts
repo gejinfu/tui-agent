@@ -11,9 +11,12 @@ import { getPubgmWeaponTool, listPubgmWeaponsTool } from "./pubgm";
 import imageTool, { generateImageRaw, saveImageRaw } from "./image";
 import githubTool from "./github";
 import searchTool, { searchWebRaw } from "./search";
+import ragTool from "./rag";
+import { loadMCPTools } from "./mcp/index";
 import type { Tool } from "../types";
 
 export { queryStockRaw, searchMusicRaw, generateImageRaw, saveImageRaw, searchWebRaw };
+export { closeAllMCP } from "./mcp/index";
 
 export const tools: Tool[] = [
   timeTool,
@@ -26,7 +29,35 @@ export const tools: Tool[] = [
   imageTool,
   githubTool,
   searchTool,
+  ragTool,
 ];
+
+let mcpInitPromise: Promise<void> | null = null;
+
+/**
+ * 惰性加载 MCP 工具并合并进注册表
+ * 只在首次调用时执行（并发安全），未配置 MCP_SERVERS 时立即返回
+ */
+export function initMCPTools(): Promise<void> {
+  if (!mcpInitPromise) {
+    mcpInitPromise = (async () => {
+      try {
+        const mcpTools = await loadMCPTools();
+        for (const t of mcpTools) {
+          if (!tools.some((x) => x.name === t.name)) tools.push(t);
+        }
+        if (mcpTools.length) {
+          console.log(`[MCP] 共接入 ${mcpTools.length} 个外部工具`);
+        }
+      } catch (err) {
+        console.error(
+          `[MCP] 初始化失败: ${err instanceof Error ? err.message : String(err)}`
+        );
+      }
+    })();
+  }
+  return mcpInitPromise;
+}
 
 /**
  * 将工具转换为 OpenAI function 格式
